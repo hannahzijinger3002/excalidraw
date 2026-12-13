@@ -32,3 +32,16 @@
 ## 下一步
 
 - 部署 Cloudflare Worker 并进行线上端到端验收（不在日志、导出文件或前端代码中记录任何凭证或真实预览地址）。
+
+
+## Cloudflare 部署与线上验收（2026-12-13）
+
+- Cloudflare Worker 名称：`excalidraw-vscode`。
+- `wrangler deploy --dry-run` 成功：读取 555 个静态文件，Worker 上传大小 10.55 KiB，gzip 3.20 KiB。
+- 正式部署成功，应用地址：https://excalidraw-vscode.hanwang-excalidraw-builder.workers.dev
+- 已配置 `OPENLABS_TOKEN` Worker Secret（不记录 Token 及其任何细节）。
+- `workers.dev` 线上验收通过：VS Code 约 20 秒出现；元素可拖动、缩放；首次 `POST /api/vscode` 为 1 条、HTTP 200、约 10.21 秒；`hello.py` 保留并输出 `hello`；`http.server 9000` 可运行且 `Ctrl+C` 可停止；刷新后只有 1 个 VS Code 元素，云端 VS Code 自动恢复，`hello.py` 和内容保留，终端再次输出 `hello`。
+- 已绑定课程域名：https://hanwang.builder.openlabs.live （HTTPS、白板和 VS Code 菜单均已验证正常）。
+- 课程域名下的 VS Code 最终验收暂未通过：OpenLabs 返回 429，Worker 错误代码 `OPENLABS_RATE_LIMITED`。
+- 只读 status 已确认：沙箱 `stopped`，`usedSeconds=10800`，`limitSeconds=10800`，`resetsAt=2026-12-14T00:00:00.000Z`（即北京时间 2026-12-14 08:00 重置）。这是每日 3 小时运行额度用完，不是应用代码故障。
+- 待办：额度重置后，在课程域名下完成 VS Code 和刷新恢复最终验收；完成 GitHub 仓库交付。第 1 课尚未全部完成。
