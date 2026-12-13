@@ -2,9 +2,11 @@ import {
   loginIcon,
   ExcalLogo,
   eyeIcon,
+  codeIcon,
 } from "@excalidraw/excalidraw/components/icons";
 import { useI18n } from "@excalidraw/excalidraw/i18n";
 import { MainMenu } from "@excalidraw/excalidraw/index";
+import Spinner from "@excalidraw/excalidraw/components/Spinner";
 import React from "react";
 
 import { isDevEnv } from "@excalidraw/common";
@@ -22,6 +24,8 @@ export const AppMainMenu: React.FC<{
   isCollabEnabled: boolean;
   theme: Theme | "system";
   refresh: () => void;
+  onCreateVSCode: () => void;
+  isCreatingVSCode: boolean;
 }> = React.memo((props) => {
   const { t } = useI18n();
   return (
@@ -36,6 +40,16 @@ export const AppMainMenu: React.FC<{
           onSelect={() => props.onCollabDialogOpen()}
         />
       )}
+      <MainMenu.Item
+        icon={props.isCreatingVSCode ? <Spinner size="1rem" /> : codeIcon}
+        disabled={props.isCreatingVSCode}
+        onSelect={(event) => {
+          event.preventDefault();
+          props.onCreateVSCode();
+        }}
+      >
+        {props.isCreatingVSCode ? "Starting VS Code…" : "VS Code"}
+      </MainMenu.Item>
       <MainMenu.DefaultItems.CommandPalette className="highlighted" />
       <MainMenu.DefaultItems.SearchMenu />
       <MainMenu.DefaultItems.Help />

@@ -144,6 +144,7 @@ import { useSimulatedCollaborators } from "./debugCollaborators";
 import { AIComponents } from "./components/AI";
 import { ExcalidrawPlusIframeExport } from "./ExcalidrawPlusIframeExport";
 import { fontProviders } from "./data/googleFonts";
+import { useVSCodeEmbeddable } from "./vscode/useVSCodeEmbeddable";
 
 import "./index.scss";
 
@@ -375,6 +376,8 @@ const initializeScene = async (opts: {
 
 const ExcalidrawWrapper = () => {
   const excalidrawAPI = useExcalidrawAPI();
+  const { renderEmbeddable, createVSCodeElement, isCreatingVSCode } =
+    useVSCodeEmbeddable({ excalidrawAPI });
 
   const [errorMessage, setErrorMessage] = useState("");
   const isCollabDisabled = isRunningInIframe();
@@ -963,6 +966,7 @@ const ExcalidrawWrapper = () => {
     >
       <Excalidraw
         fontProviders={fontProviders}
+        renderEmbeddable={renderEmbeddable}
         viewportStatusFrame={viewportStatusFrame}
         userToFollow={userToFollow}
         onChange={onChange}
@@ -1056,6 +1060,8 @@ const ExcalidrawWrapper = () => {
           isCollabEnabled={isCollabAvailable}
           theme={appTheme}
           refresh={() => forceRefresh((prev) => !prev)}
+          onCreateVSCode={createVSCodeElement}
+          isCreatingVSCode={isCreatingVSCode}
         />
         <AppWelcomeScreen
           onCollabDialogOpen={onCollabDialogOpen}

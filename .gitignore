@@ -8,6 +8,9 @@
 .history
 .idea
 .vercel
+.wrangler
+.dev.vars
+.dev.vars.*
 .vscode
 *.log
 *.tgz
