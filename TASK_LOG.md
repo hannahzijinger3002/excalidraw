@@ -42,6 +42,8 @@
 - 已配置 `OPENLABS_TOKEN` Worker Secret（不记录 Token 及其任何细节）。
 - `workers.dev` 线上验收通过：VS Code 约 20 秒出现；元素可拖动、缩放；首次 `POST /api/vscode` 为 1 条、HTTP 200、约 10.21 秒；`hello.py` 保留并输出 `hello`；`http.server 9000` 可运行且 `Ctrl+C` 可停止；刷新后只有 1 个 VS Code 元素，云端 VS Code 自动恢复，`hello.py` 和内容保留，终端再次输出 `hello`。
 - 已绑定课程域名：https://hanwang.builder.openlabs.live （HTTPS、白板和 VS Code 菜单均已验证正常）。
-- 课程域名下的 VS Code 最终验收暂未通过：OpenLabs 返回 429，Worker 错误代码 `OPENLABS_RATE_LIMITED`。
+- 课程域名下曾因每日额度用完返回 `OPENLABS_RATE_LIMITED`；额度重置后 Retry 成功，VS Code 约 20 秒出现，只有 1 个元素，拖动和缩放正常，`hello.py` 保留且内容正确，`python3 hello.py` 输出 `hello`，无错误代码。
 - 只读 status 已确认：沙箱 `stopped`，`usedSeconds=10800`，`limitSeconds=10800`，`resetsAt=2026-12-14T00:00:00.000Z`（即北京时间 2026-12-14 08:00 重置）。这是每日 3 小时运行额度用完，不是应用代码故障。
-- 待办：额度重置后，在课程域名下完成 VS Code 和刷新恢复最终验收；完成 GitHub 仓库交付。第 1 课尚未全部完成。
+- 最终刷新恢复验收通过：课程域名页面刷新后 VS Code 元素仍存在且只有 1 个，云端 VS Code 自动恢复，`hello.py` 保留且内容正确，`python3 hello.py` 输出 `hello`，无错误代码。
+- GitHub Fork 已推送 `add-vscode-whiteboard` 分支，仓库地址：https://github.com/hannahzijinger3002/excalidraw/tree/add-vscode-whiteboard 。
+- 第 1 课功能验收与 GitHub 分支推送已完成；当前只待提交并推送本段最终验收记录。
