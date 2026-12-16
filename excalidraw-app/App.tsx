@@ -144,6 +144,7 @@ import { useSimulatedCollaborators } from "./debugCollaborators";
 import { AIComponents } from "./components/AI";
 import { ExcalidrawPlusIframeExport } from "./ExcalidrawPlusIframeExport";
 import { fontProviders } from "./data/googleFonts";
+import { useMcpBoardSync } from "./mcp/useMcpBoardSync";
 import { useVSCodeEmbeddable } from "./vscode/useVSCodeEmbeddable";
 
 import "./index.scss";
@@ -398,7 +399,10 @@ const ExcalidrawWrapper = () => {
     initialStatePromiseRef.current.promise =
       resolvablePromise<ExcalidrawInitialDataState | null>();
   }
-
+  useMcpBoardSync({
+    excalidrawAPI,
+    initialStatePromise: initialStatePromiseRef.current.promise,
+  });
   const debugCanvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {

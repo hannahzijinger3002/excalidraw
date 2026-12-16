@@ -1,3 +1,9 @@
+import { verifyBearerAuth } from "./auth";
+import { parseBoardId } from "./board-types";
+import { handleMcpPost } from "./mcp";
+
+import type { BoardStore } from "./board-store";
+
 const DEFAULT_OPENLABS_API_URL = "https://openlabs.live/api/builder-sandbox/v1";
 const CODE_SERVER_VERSION = "4.146.0";
 const CODE_SERVER_PORT = 8080;
@@ -17,6 +23,8 @@ type ErrorCode =
   | "SERVER_CONFIG_ERROR"
   | "NOT_FOUND"
   | "METHOD_NOT_ALLOWED"
+  | "UNAUTHORIZED"
+  | "INVALID_BOARD_ID"
   | "SANDBOX_START_FAILED"
   | "SANDBOX_START_TIMEOUT"
   | "CODE_SERVER_INSTALL_FAILED"
@@ -37,6 +45,8 @@ interface Env {
   };
   OPENLABS_TOKEN?: string;
   OPENLABS_API_URL?: string;
+  BOARD_STORE: DurableObjectNamespace<BoardStore>;
+  MCP_KEY?: string;
 }
 
 interface SandboxStatus {
@@ -90,7 +100,7 @@ const jsonResponse = (
     },
   });
 
-const errorResponse = (error: ApiError) =>
+const errorResponse = (error: ApiError, headers?: Record<string, string>) =>
   jsonResponse(
     {
       error: error.message,
@@ -103,6 +113,7 @@ const errorResponse = (error: ApiError) =>
       ...(error.retryAfterSeconds !== undefined
         ? { "Retry-After": String(error.retryAfterSeconds) }
         : {}),
+      ...headers,
     },
   );
 
@@ -426,6 +437,109 @@ export default {
     const { pathname } = new URL(request.url);
 
     if (pathname === "/api" || pathname.startsWith("/api/")) {
+      if (pathname === "/api/mcp") {
+        if (request.method !== "POST") {
+          return errorResponse(
+            new ApiError(405, "METHOD_NOT_ALLOWED", "Method not allowed"),
+            { Allow: "POST" },
+          );
+        }
+
+        const auth = await verifyBearerAuth(
+          request.headers.get("Authorization"),
+          env.MCP_KEY,
+        );
+        if (!auth.ok) {
+          return errorResponse(
+            new ApiError(401, "UNAUTHORIZED", "Unauthorized"),
+            { "WWW-Authenticate": "Bearer" },
+          );
+        }
+
+        try {
+          return await handleMcpPost(request, env.BOARD_STORE);
+        } catch {
+          console.error("Unexpected error in MCP request");
+          return errorResponse(
+            new ApiError(
+              500,
+              "INTERNAL_ERROR",
+              "Internal server error",
+              true,
+              5,
+            ),
+          );
+        }
+      }
+
+      if (pathname === "/api/board") {
+        if (request.method !== "GET") {
+          return errorResponse(
+            new ApiError(405, "METHOD_NOT_ALLOWED", "Method not allowed"),
+            { Allow: "GET" },
+          );
+        }
+
+        const boardId = new URL(request.url).searchParams.get("boardId");
+        if (boardId === null) {
+          return errorResponse(
+            new ApiError(
+              400,
+              "INVALID_BOARD_ID",
+              "boardId query parameter is required",
+            ),
+          );
+        }
+
+        const parsedBoardId = parseBoardId(boardId);
+        if (!parsedBoardId.ok) {
+          return errorResponse(
+            new ApiError(400, "INVALID_BOARD_ID", parsedBoardId.message),
+          );
+        }
+
+        try {
+          const store = env.BOARD_STORE.get(
+            env.BOARD_STORE.idFromName(parsedBoardId.value),
+          );
+          const result = await store.read(parsedBoardId.value);
+          if (!result.ok) {
+            return jsonResponse(result, 400);
+          }
+
+          const etag = `"${result.board.boardId}-v${result.board.version}"`;
+          const ifNoneMatch = request.headers.get("If-None-Match");
+          const candidates = ifNoneMatch
+            ?.split(",")
+            .map((value) => value.trim().replace(/^W\//, ""));
+          const isNotModified =
+            candidates?.includes(etag) || candidates?.includes("*");
+
+          if (isNotModified) {
+            return new Response(null, {
+              status: 304,
+              headers: {
+                ETag: etag,
+                "Cache-Control": "no-store",
+              },
+            });
+          }
+
+          return jsonResponse(result, 200, { ETag: etag });
+        } catch {
+          console.error("Unexpected error in board read request");
+          return errorResponse(
+            new ApiError(
+              500,
+              "INTERNAL_ERROR",
+              "Internal server error",
+              true,
+              5,
+            ),
+          );
+        }
+      }
+
       if (pathname !== "/api/vscode") {
         return errorResponse(new ApiError(404, "NOT_FOUND", "Not found"));
       }
@@ -458,3 +572,5 @@ export default {
     return env.ASSETS.fetch(request);
   },
 };
+
+export { BoardStore } from "./board-store";
