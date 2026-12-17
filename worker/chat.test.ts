@@ -75,8 +75,11 @@ interface MockConfig {
   tools?: unknown[];
   onToolCall?: (name: string, args: unknown) => unknown;
   failMcpMethods?: string[];
+  mcpHttpErrors?: Array<{ method: string; status: number }>;
+  mcpNetworkMethods?: string[];
   modelResponses?: unknown[];
   modelStatus?: number;
+  modelNetworkError?: boolean;
 }
 
 const createMockFetch = (config: MockConfig) => {
@@ -97,6 +100,15 @@ const createMockFetch = (config: MockConfig) => {
 
     if (url.endsWith("/api/mcp")) {
       const method: string = body?.method;
+      if (config.mcpNetworkMethods?.includes(method)) {
+        throw new TypeError("mock network failure");
+      }
+      const httpError = config.mcpHttpErrors?.find(
+        (entry) => entry.method === method,
+      );
+      if (httpError) {
+        return jsonResponse({ error: "mcp exploded" }, httpError.status);
+      }
       if (config.failMcpMethods?.includes(method)) {
         return jsonResponse({
           jsonrpc: "2.0",
@@ -147,6 +159,9 @@ const createMockFetch = (config: MockConfig) => {
       });
     }
 
+    if (config.modelNetworkError) {
+      throw new TypeError("mock network failure");
+    }
     if (config.modelStatus && config.modelStatus >= 400) {
       return jsonResponse({ error: "model exploded" }, config.modelStatus);
     }
@@ -273,6 +288,8 @@ describe("handleChatRequest", () => {
       );
       expect(response.status).toBe(401);
       expect(response.headers.get("WWW-Authenticate")).toBe("Bearer");
+      const payload = await readJson(response);
+      expect(payload.diagnostic).toBeUndefined();
       expectNoStore(response);
       expect(calls).toHaveLength(0);
     },
@@ -642,6 +659,129 @@ describe("handleChatRequest", () => {
     const payload = JSON.parse(raw);
     expect(payload.code).toBe("UPSTREAM_ERROR");
     expectNoSecrets(raw);
+  });
+
+  it("model HTTP 401：502，diagnostic 为 model/http + status，不含上游原文", async () => {
+    const { fetchImpl } = createMockFetch({
+      modelStatus: 401,
+      modelResponses: [textReply("hi")],
+    });
+    const response = await handleChatRequest(makeRequest(), makeEnv(), {
+      fetchImpl,
+    });
+    expect(response.status).toBe(502);
+    expectNoStore(response);
+    const raw = await response.text();
+    const payload = JSON.parse(raw);
+    expect(payload.code).toBe("UPSTREAM_ERROR");
+    expect(payload.diagnostic).toEqual({
+      source: "model",
+      kind: "http",
+      status: 401,
+    });
+    expect(raw).not.toContain("model exploded");
+    expectNoSecrets(raw);
+  });
+
+  it("model 网络错误：diagnostic 为 model/network，无 method/status", async () => {
+    const { fetchImpl } = createMockFetch({ modelNetworkError: true });
+    const response = await handleChatRequest(makeRequest(), makeEnv(), {
+      fetchImpl,
+    });
+    expect(response.status).toBe(502);
+    expectNoStore(response);
+    const payload = await readJson(response);
+    expect(payload.diagnostic).toEqual({
+      source: "model",
+      kind: "network",
+    });
+    expect(payload.diagnostic.method).toBeUndefined();
+    expect(payload.diagnostic.status).toBeUndefined();
+  });
+
+  it("model 非法响应：diagnostic 为 model/invalid_response", async () => {
+    const { fetchImpl } = createMockFetch({
+      modelResponses: [{ unexpected: true }],
+    });
+    const response = await handleChatRequest(makeRequest(), makeEnv(), {
+      fetchImpl,
+    });
+    expect(response.status).toBe(502);
+    const payload = await readJson(response);
+    expect(payload.diagnostic).toEqual({
+      source: "model",
+      kind: "invalid_response",
+    });
+  });
+
+  it("MCP tools/list HTTP 500：diagnostic 为 mcp/http + method + status", async () => {
+    const { fetchImpl } = createMockFetch({
+      mcpHttpErrors: [{ method: "tools/list", status: 500 }],
+      modelResponses: [textReply("hi")],
+    });
+    const response = await handleChatRequest(makeRequest(), makeEnv(), {
+      fetchImpl,
+    });
+    expect(response.status).toBe(502);
+    expectNoStore(response);
+    const raw = await response.text();
+    const payload = JSON.parse(raw);
+    expect(payload.diagnostic).toEqual({
+      source: "mcp",
+      kind: "http",
+      method: "tools/list",
+      status: 500,
+    });
+    expect(raw).not.toContain("mcp exploded");
+    expectNoSecrets(raw);
+  });
+
+  it("MCP tools/call 网络错误：diagnostic 为 mcp/network + method，无 status", async () => {
+    const { fetchImpl } = createMockFetch({
+      mcpNetworkMethods: ["tools/call"],
+      modelResponses: [
+        toolCallReply([
+          {
+            id: "call-net",
+            name: "board_write",
+            args: {
+              boardId: BOARD_ID,
+              items: [{ type: "text", id: "n1", text: "x" }],
+            },
+          },
+        ]),
+      ],
+    });
+    const response = await handleChatRequest(makeRequest(), makeEnv(), {
+      fetchImpl,
+    });
+    expect(response.status).toBe(502);
+    expectNoStore(response);
+    const payload = await readJson(response);
+    expect(payload.diagnostic).toEqual({
+      source: "mcp",
+      kind: "network",
+      method: "tools/call",
+    });
+    expect(payload.diagnostic.status).toBeUndefined();
+  });
+
+  it("缺少必需工具：diagnostic 为 mcp/missing_tool + tools/list", async () => {
+    const { fetchImpl } = createMockFetch({
+      tools: BOARD_TOOLS.filter((tool) => tool.name !== "board_write"),
+      modelResponses: [textReply("hi")],
+    });
+    const response = await handleChatRequest(makeRequest(), makeEnv(), {
+      fetchImpl,
+    });
+    expect(response.status).toBe(502);
+    expectNoStore(response);
+    const payload = await readJson(response);
+    expect(payload.diagnostic).toEqual({
+      source: "mcp",
+      kind: "missing_tool",
+      method: "tools/list",
+    });
   });
 
   it("模型响应格式错误时返回 502", async () => {

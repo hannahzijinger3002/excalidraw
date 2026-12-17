@@ -53,7 +53,23 @@ class ChatError extends Error {
   }
 }
 
-class UpstreamError extends Error {}
+type ChatDiagnostic =
+  | { source: "model"; kind: "network" | "invalid_response" }
+  | { source: "model"; kind: "http"; status: number }
+  | {
+      source: "mcp";
+      kind: "network" | "invalid_response";
+      method: McpRpcMethod;
+    }
+  | { source: "mcp"; kind: "http"; method: McpRpcMethod; status: number }
+  | { source: "mcp"; kind: "missing_tool"; method: "tools/list" };
+
+class UpstreamError extends Error {
+  constructor(message: string, readonly diagnostic: ChatDiagnostic) {
+    super(message);
+    this.name = "UpstreamError";
+  }
+}
 
 const jsonResponse = (
   body: unknown,
@@ -136,19 +152,39 @@ interface McpToolDefinition {
   inputSchema?: unknown;
 }
 
-const MCP_LOG_METHODS = new Set([
+const MCP_METHODS = [
   "initialize",
   "notifications/initialized",
   "tools/list",
   "tools/call",
-]);
+] as const;
 
-const mcpLogMethod = (payload: unknown): string =>
-  isRecord(payload) &&
-  typeof payload.method === "string" &&
-  MCP_LOG_METHODS.has(payload.method)
-    ? payload.method
-    : "unknown";
+type McpRpcMethod = typeof MCP_METHODS[number];
+
+const mcpRpcMethod = (payload: unknown): McpRpcMethod | undefined => {
+  if (!isRecord(payload) || typeof payload.method !== "string") {
+    return undefined;
+  }
+  switch (payload.method) {
+    case "initialize":
+    case "notifications/initialized":
+    case "tools/list":
+    case "tools/call":
+      return payload.method;
+    default:
+      return undefined;
+  }
+};
+
+const mcpLogMethod = (payload: unknown): McpRpcMethod | "unknown" =>
+  mcpRpcMethod(payload) ?? "unknown";
+
+const mcpInvalidResponse = (method: McpRpcMethod): UpstreamError =>
+  new UpstreamError("board service returned an invalid response", {
+    source: "mcp",
+    kind: "invalid_response",
+    method,
+  });
 
 const createMcpClient = (
   mcpUrl: string,
@@ -167,7 +203,12 @@ const createMcpClient = (
     payload: unknown,
     expectResult: boolean,
   ): Promise<unknown> => {
-    const method = mcpLogMethod(payload);
+    const logMethod = mcpLogMethod(payload);
+    const method = mcpRpcMethod(payload);
+    if (method === undefined) {
+      // 内部方法无法确认：走通用内部错误，不生成缺少 method 的 MCP diagnostic。
+      throw new Error("unrecognized internal MCP method");
+    }
     let response: Response;
     try {
       response = await fetchImpl(mcpUrl, {
@@ -176,23 +217,32 @@ const createMcpClient = (
         body: JSON.stringify(payload),
       });
     } catch {
-      console.error("Chat MCP network error", { method });
-      throw new UpstreamError("board service unreachable");
+      console.error("Chat MCP network error", { method: logMethod });
+      throw new UpstreamError("board service unreachable", {
+        source: "mcp",
+        kind: "network",
+        method,
+      });
     }
 
     const text = await response.text().catch(() => "");
     if (!response.ok) {
       console.error("Chat MCP HTTP error", {
-        method,
+        method: logMethod,
         status: response.status,
       });
-      throw new UpstreamError("board service request failed");
+      throw new UpstreamError("board service request failed", {
+        source: "mcp",
+        kind: "http",
+        status: response.status,
+        method,
+      });
     }
     if (text.trim().length === 0) {
       if (!expectResult) {
         return null;
       }
-      throw new UpstreamError("board service returned an empty response");
+      throw mcpInvalidResponse(method);
     }
 
     let parsed: unknown;
@@ -204,23 +254,27 @@ const createMcpClient = (
         .map((line) => line.trim())
         .find((line) => line.startsWith("data:"));
       if (!dataLine) {
-        throw new UpstreamError("board service returned an invalid response");
+        throw mcpInvalidResponse(method);
       }
       try {
         parsed = JSON.parse(dataLine.slice("data:".length).trim());
       } catch {
-        throw new UpstreamError("board service returned an invalid response");
+        throw mcpInvalidResponse(method);
       }
     }
 
     if (!isRecord(parsed)) {
-      throw new UpstreamError("board service returned an invalid response");
+      throw mcpInvalidResponse(method);
     }
     if (parsed.error != null) {
-      throw new UpstreamError("board service reported a failure");
+      throw new UpstreamError("board service reported a failure", {
+        source: "mcp",
+        kind: "invalid_response",
+        method,
+      });
     }
     if (expectResult && !("result" in parsed)) {
-      throw new UpstreamError("board service returned an invalid response");
+      throw mcpInvalidResponse(method);
     }
     return parsed.result;
   };
@@ -241,7 +295,7 @@ const createMcpClient = (
         true,
       );
       if (!isRecord(result) || typeof result.protocolVersion !== "string") {
-        throw new UpstreamError("board service returned an invalid response");
+        throw mcpInvalidResponse("initialize");
       }
     },
 
@@ -258,11 +312,11 @@ const createMcpClient = (
         true,
       );
       if (!isRecord(result) || !Array.isArray(result.tools)) {
-        throw new UpstreamError("board service returned an invalid response");
+        throw mcpInvalidResponse("tools/list");
       }
       return result.tools.map((tool) => {
         if (!isRecord(tool) || typeof tool.name !== "string") {
-          throw new UpstreamError("board service returned an invalid response");
+          throw mcpInvalidResponse("tools/list");
         }
         return {
           name: tool.name,
@@ -284,7 +338,7 @@ const createMcpClient = (
         true,
       );
       if (!isRecord(result)) {
-        throw new UpstreamError("board service returned an invalid response");
+        throw mcpInvalidResponse("tools/call");
       }
       return result;
     },
@@ -319,7 +373,10 @@ interface ModelReply {
 
 const invalidModelResponse = (): UpstreamError => {
   console.error("Chat model invalid response");
-  return new UpstreamError("model API returned an invalid response");
+  return new UpstreamError("model API returned an invalid response", {
+    source: "model",
+    kind: "invalid_response",
+  });
 };
 
 const callModel = async (options: {
@@ -344,11 +401,18 @@ const callModel = async (options: {
     });
   } catch {
     console.error("Chat model network error");
-    throw new UpstreamError("model API unreachable");
+    throw new UpstreamError("model API unreachable", {
+      source: "model",
+      kind: "network",
+    });
   }
   if (!response.ok) {
     console.error("Chat model HTTP error", { status: response.status });
-    throw new UpstreamError("model API request failed");
+    throw new UpstreamError("model API request failed", {
+      source: "model",
+      kind: "http",
+      status: response.status,
+    });
   }
 
   let parsed: unknown;
@@ -531,7 +595,11 @@ export const handleChatRequest = async (
     const toolDefinitions = ALLOWED_TOOL_NAMES.map((name) => {
       const tool = listedToolByName.get(name);
       if (!tool) {
-        throw new UpstreamError("board service is missing a required tool");
+        throw new UpstreamError("board service is missing a required tool", {
+          source: "mcp",
+          kind: "missing_tool",
+          method: "tools/list",
+        });
       }
       return tool;
     });
@@ -670,8 +738,14 @@ export const handleChatRequest = async (
     }
     if (error instanceof UpstreamError) {
       console.error("Chat upstream error", { message: error.message });
-      return errorResponse(
-        new ChatError(502, "UPSTREAM_ERROR", "Upstream service error"),
+      return jsonResponse(
+        {
+          error: "Upstream service error",
+          code: "UPSTREAM_ERROR",
+          retryable: true,
+          diagnostic: error.diagnostic,
+        },
+        502,
       );
     }
     console.error("Unexpected error in chat request");
