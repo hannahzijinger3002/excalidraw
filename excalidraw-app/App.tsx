@@ -144,6 +144,7 @@ import { useSimulatedCollaborators } from "./debugCollaborators";
 import { AIComponents } from "./components/AI";
 import { ExcalidrawPlusIframeExport } from "./ExcalidrawPlusIframeExport";
 import { fontProviders } from "./data/googleFonts";
+import { ChatPanel } from "./chat/ChatPanel";
 import { useMcpBoardSync } from "./mcp/useMcpBoardSync";
 import { useVSCodeEmbeddable } from "./vscode/useVSCodeEmbeddable";
 
@@ -1331,6 +1332,7 @@ const ExcalidrawWrapper = () => {
           />
         )}
       </Excalidraw>
+      <ChatPanel />
     </div>
   );
 };

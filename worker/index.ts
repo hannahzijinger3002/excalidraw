@@ -1,4 +1,5 @@
 import { verifyBearerAuth } from "./auth";
+import { handleChatRequest } from "./chat";
 import { parseBoardId } from "./board-types";
 import { handleMcpPost } from "./mcp";
 
@@ -47,6 +48,10 @@ interface Env {
   OPENLABS_API_URL?: string;
   BOARD_STORE: DurableObjectNamespace<BoardStore>;
   MCP_KEY?: string;
+  CHAT_PASSWORD?: string;
+  CHAT_API_URL?: string;
+  CHAT_API_KEY?: string;
+  CHAT_MODEL?: string;
 }
 
 interface SandboxStatus {
@@ -437,6 +442,10 @@ export default {
     const { pathname } = new URL(request.url);
 
     if (pathname === "/api" || pathname.startsWith("/api/")) {
+      if (pathname === "/api/chat") {
+        return handleChatRequest(request, env);
+      }
+
       if (pathname === "/api/mcp") {
         if (request.method !== "POST") {
           return errorResponse(

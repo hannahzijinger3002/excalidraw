@@ -82,3 +82,21 @@
 - ??????? Token?MCP_KEY?Secret?????????????
 - ? 2 ????????????Token ???????????
 - ?????????? Agent ???hooks???????????????????????????
+
+
+## 第 2 课白板聊天框本地验收里程碑
+
+- 新增 `worker/chat.ts` 与 `worker/chat.test.ts`：实现 `/api/chat`、服务端自身 MCP 客户端、OpenAI 兼容模型工具循环、实际 toolsUsed 返回与 12 次工具调用上限。
+- 新增 `ChatPanel.tsx` 与 `ChatPanel.scss`；`worker/index.ts` 仅增加聊天路由与服务端环境字段；`App.tsx` 仅挂载聊天面板。
+- 浏览器只提交 user/assistant 文本；系统提示与工具消息由服务端构建；聊天密码、MCP_KEY、模型 Key 均不进入前端、Git 或日志。
+- CHAT_PASSWORD 未配置时默认拒绝；错误密码 401；非法 system 角色 400；GET 405；响应一律 `Cache-Control: no-store`。
+- 工具白名单固定为 board_read、board_write、board_layout；boardId 必须严格等于 URL 指定值；单次模型回复也不能突破 12 次实际上限。
+- 离线结果：3 个测试文件 31 个测试全部通过；`tsc --noEmit` 通过；ESLint 零告警；生产构建成功；Wrangler dry-run 的 BOARD_STORE 与 ASSETS 绑定正常。
+- 初次真实模型请求返回 401，未发生 tools/call 或白板写入；用户随后自行更新 CHAT_API_KEY；日志不记录 Key 值、来源账号或配置内容。
+- 为诊断上游错误，仅增加固定事件名、MCP 方法白名单、HTTP 状态与固定内部 message 的安全日志；不记录请求头、密钥、用户消息、工具参数或上游正文。
+- 首次 chat-test 真实写入只有 heading 和 3 个 box；补强结构图系统提示后，使用新的 chat-test-v2 验收，没有删除或清空旧白板。
+- chat-test-v2 最终结果：version 2、flow、8 个条目，包括 1 个 heading、1 个独立 text、3 个 box 和 3 条 arrow。
+- 箭头为 agent-planning → agent-tools → agent-memory → agent-planning，from/to 均引用实际存在的部件。
+- 聊天面板显示 board_write 与 board_layout 成功；截图确认文字完整，无明显重叠或裁切。
+- 本次未单独记录实际耗时，不宣称已验证具体约 20 秒时限。
+- 当前仅完成本地验收；线上聊天 Secret、正式部署、线上浏览器验收、Git 提交和推送仍待后续批准。
