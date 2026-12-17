@@ -100,3 +100,20 @@
 - 聊天面板显示 board_write 与 board_layout 成功；截图确认文字完整，无明显重叠或裁切。
 - 本次未单独记录实际耗时，不宣称已验证具体约 20 秒时限。
 - 当前仅完成本地验收；线上聊天 Secret、正式部署、线上浏览器验收、Git 提交和推送仍待后续批准。
+
+
+## 第 2 课白板聊天框线上验收里程碑（2026-12-17）
+
+- 白板聊天框本地验收提交为 e13dab6 Add lesson 2 whiteboard chat。
+- 安全诊断提交为 d1ddb16 Add safe chat upstream diagnostics；诊断版代码部署 Version ID 为 dffae0f6-ba3c-4321-9fe3-7e32696ea2c5。
+- 诊断响应只包含固定 source、kind、MCP 方法白名单和数字 HTTP 状态，不包含上游原文、密钥、请求头或堆栈。
+- 线上首次诊断为 mcp/http/initialize/404；课程域名的外部 GET 和无凭据 POST 检查确认 MCP 路由与鉴权入口存在。
+- 在 wrangler.jsonc 中保留 nodejs_compat 并增加 global_fetch_strictly_public，compatibility_date 保持 2026-12-11 不变。
+- 自调用路由修复提交为 dfafd13 Fix chat MCP self-fetch routing；代码部署 Version ID 为 e20d116a-ce42-4a2d-8802-9a0c9a06b42e。
+- 修复后 MCP 初始化 404 消失，诊断推进到 model/http/401；随后由用户本人在普通终端更新正式 CHAT_API_KEY Secret，未记录或展示其值，其他 Secret 不变。
+- 更新 Key 后，chat-prod-test 的一次课程输入返回 HTTP 200，toolsUsed 中 board_write 与 board_layout 均为 ok=true，finishReason 为 stop。
+- 页面截图确认标题、独立说明文本、三个部件方框和箭头均已生成，中文完整，无明显重叠或裁切。
+- 只读 /api/board 核对结果为 version=2、layoutMode=flow，共 8 个条目：1 个 heading、1 个独立 text、3 个 box、3 个 arrow。
+- 三条有效箭头为 agent-planning→agent-tools、agent-tools→agent-memory、agent-memory→agent-planning，分别表示下发工具调用、执行结果写入记忆和上下文反馈。
+- 本次成功请求的实际耗时未记录，不据此宣称满足约 20 秒的时效目标，也不为补测耗时重复调用模型。
+- VS Code 的 Attempting to reconnect 提示属于独立问题，本次未点击 Reconnect Now 或 Reload Window，不影响白板聊天验收结论。
