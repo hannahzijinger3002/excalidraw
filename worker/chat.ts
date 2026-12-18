@@ -37,11 +37,15 @@ const MAX_BODY_CHARS = 200_000;
 const MAX_TOOL_CALLS = 12;
 const MAX_MODEL_STEPS = 12;
 
-const ALLOWED_TOOL_NAMES = [
-  "board_read",
-  "board_write",
-  "board_layout",
+const BOARD_TOOL_NAMES = ["board_read", "board_write", "board_layout"] as const;
+const CODE_TOOL_NAMES = [
+  "editor_setup",
+  "code_write",
+  "code_open",
+  "code_run",
 ] as const;
+const ALLOWED_TOOL_NAMES = [...BOARD_TOOL_NAMES, ...CODE_TOOL_NAMES];
+const BOARD_TOOL_NAME_SET = new Set<string>(BOARD_TOOL_NAMES);
 
 class ChatError extends Error {
   constructor(
@@ -490,6 +494,16 @@ const buildSystemPrompt = (boardId: string): string =>
       "arrow 的 from 和 to 必须引用实际存在的部件条目 ID，" +
       "不得引用或指向不存在的条目；不要为凑数量添加无关内容，" +
       "也不要创建没有语义的装饰箭头。写入后仍调用 board_layout 完成排版。",
+    "",
+    "你还可以使用四个云端编辑器工具：editor_setup、code_write、code_open、code_run。" +
+      "代码工具只在 ~/project 中操作用户要求的项目文件，只运行用户明确要求的项目命令；" +
+      "不得读取环境变量、凭据或 Secret，不得停止或删除沙箱。" +
+      "写文件时按 editor_setup → code_write → code_open 的顺序操作；" +
+      "仅当用户要求运行代码时才调用 code_run，若本次对话尚未成功执行 editor_setup，" +
+      "运行代码前也应先调用它。任一步骤失败时不得盲目继续后续写文件、打开或运行步骤，" +
+      "应根据工具返回的安全错误结果调整或停止。" +
+      "代码工具不需要也不接受 boardId，不得把 boardId 传给代码工具；" +
+      "不要请求 VS Code 预览 URL。",
   ].join("\n");
 
 export const handleChatRequest = async (
@@ -699,6 +713,7 @@ export const handleChatRequest = async (
           }
           if (
             rejected === null &&
+            BOARD_TOOL_NAME_SET.has(name) &&
             !(
               isRecord(args) &&
               "boardId" in args &&

@@ -71,6 +71,46 @@ const BOARD_TOOLS = [
   },
 ];
 
+const CODE_TOOLS = [
+  {
+    name: "editor_setup",
+    description: "Set up cloud editor",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "code_write",
+    description: "Write project file",
+    inputSchema: {
+      type: "object",
+      properties: { path: { type: "string" }, content: { type: "string" } },
+      required: ["path", "content"],
+    },
+  },
+  {
+    name: "code_open",
+    description: "Open file in cloud editor",
+    inputSchema: {
+      type: "object",
+      properties: { path: { type: "string" } },
+      required: ["path"],
+    },
+  },
+  {
+    name: "code_run",
+    description: "Run command in project",
+    inputSchema: {
+      type: "object",
+      properties: {
+        command: { type: "string" },
+        timeoutMs: { type: "integer" },
+      },
+      required: ["command"],
+    },
+  },
+];
+
+const ALL_TOOLS = [...BOARD_TOOLS, ...CODE_TOOLS];
+
 interface MockConfig {
   tools?: unknown[];
   onToolCall?: (name: string, args: unknown) => unknown;
@@ -81,6 +121,9 @@ interface MockConfig {
   modelStatus?: number;
   modelNetworkError?: boolean;
 }
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
 
 const createMockFetch = (config: MockConfig) => {
   const calls: RecordedCall[] = [];
@@ -135,21 +178,27 @@ const createMockFetch = (config: MockConfig) => {
         return jsonResponse({
           jsonrpc: "2.0",
           id: body?.id,
-          result: { tools: config.tools ?? BOARD_TOOLS },
+          result: { tools: config.tools ?? ALL_TOOLS },
         });
       }
       if (method === "tools/call") {
-        const result = config.onToolCall?.(
+        const value = config.onToolCall?.(
           body.params.name,
           body.params.arguments,
         ) ?? {
           ok: true,
           board: { boardId: BOARD_ID },
         };
+        // 仅当 onToolCall 返回对象自带 content（如模拟 MCP .strict() 的
+        // isError 结果）时原样作为 MCP result；其余返回值保持原有包装。
+        const result =
+          isRecord(value) && Array.isArray(value.content)
+            ? value
+            : { content: [{ type: "text", text: JSON.stringify(value) }] };
         return jsonResponse({
           jsonrpc: "2.0",
           id: body?.id,
-          result: { content: [{ type: "text", text: JSON.stringify(result) }] },
+          result,
         });
       }
       return jsonResponse({
@@ -588,14 +637,14 @@ describe("handleChatRequest", () => {
     expect(toolCalls).toHaveLength(12);
   });
 
-  it("tools/list 混入第四个工具：不交给模型，也不允许调用", async () => {
+  it("tools/list 混入第八个工具：不交给模型，也不允许调用", async () => {
     const evilTool = {
       name: "board_delete_all",
       description: "dangerous",
       inputSchema: { type: "object", properties: {} },
     };
     const { fetchImpl, calls } = createMockFetch({
-      tools: [...BOARD_TOOLS, evilTool],
+      tools: [...ALL_TOOLS, evilTool],
       modelResponses: [
         toolCallReply([
           {
@@ -622,6 +671,10 @@ describe("handleChatRequest", () => {
       "board_read",
       "board_write",
       "board_layout",
+      "editor_setup",
+      "code_write",
+      "code_open",
+      "code_run",
     ]);
     const payload = await readJson(response);
     expect(payload.toolsUsed).toEqual([]);
@@ -818,5 +871,209 @@ describe("handleChatRequest", () => {
       { fetchImpl: authMock.fetchImpl },
     );
     expectNoStore(authResponse);
+  });
+});
+
+interface ModelToolEntry {
+  function: { name: string };
+}
+
+interface ChatMessage {
+  role: string;
+  content?: unknown;
+}
+
+describe("代码工具接入", () => {
+  it("七工具齐全才暴露给模型：tools 恰为 7 个定义", async () => {
+    const { fetchImpl, calls } = createMockFetch({
+      modelResponses: [textReply("好的")],
+    });
+    const response = await handleChatRequest(makeRequest(), makeEnv(), {
+      fetchImpl,
+    });
+    expect(response.status).toBe(200);
+    const modelCalls = modelCallsOf(calls);
+    const modelToolNames = modelCalls[0].body.tools.map(
+      (tool: ModelToolEntry) => tool.function.name,
+    );
+    expect(modelToolNames).toEqual([
+      "board_read",
+      "board_write",
+      "board_layout",
+      "editor_setup",
+      "code_write",
+      "code_open",
+      "code_run",
+    ]);
+  });
+
+  it("tools/list 缺少 code_run：502 missing_tool，模型未被调用", async () => {
+    const { fetchImpl, calls } = createMockFetch({
+      tools: ALL_TOOLS.filter((tool) => tool.name !== "code_run"),
+      modelResponses: [textReply("不该走到模型")],
+    });
+    const response = await handleChatRequest(makeRequest(), makeEnv(), {
+      fetchImpl,
+    });
+    expect(response.status).toBe(502);
+    expectNoStore(response);
+    const payload = await readJson(response);
+    expect(payload.code).toBe("UPSTREAM_ERROR");
+    expect(payload.diagnostic).toEqual({
+      source: "mcp",
+      kind: "missing_tool",
+      method: "tools/list",
+    });
+    expect(modelCallsOf(calls)).toHaveLength(0);
+  });
+
+  it("editor_setup → code_write → code_open：不注入也不要求 boardId", async () => {
+    const writeArgs = { path: "demo/primes.py", content: "print(2)\n" };
+    const { fetchImpl, calls } = createMockFetch({
+      modelResponses: [
+        toolCallReply([{ id: "c-1", name: "editor_setup", args: {} }]),
+        toolCallReply([{ id: "c-2", name: "code_write", args: writeArgs }]),
+        toolCallReply([
+          { id: "c-3", name: "code_open", args: { path: "demo/primes.py" } },
+        ]),
+        textReply("已写入并打开"),
+      ],
+    });
+
+    const response = await handleChatRequest(makeRequest(), makeEnv(), {
+      fetchImpl,
+    });
+    expect(response.status).toBe(200);
+
+    const toolCalls = mcpCallsOf(calls).filter(
+      (call) => call.body.method === "tools/call",
+    );
+    expect(toolCalls.map((call) => call.body.params.name)).toEqual([
+      "editor_setup",
+      "code_write",
+      "code_open",
+    ]);
+    for (const call of toolCalls) {
+      expect("boardId" in call.body.params.arguments).toBe(false);
+    }
+    expect(toolCalls[1].body.params.arguments).toEqual(writeArgs);
+
+    const modelCalls = modelCallsOf(calls);
+    const toolMessage = modelCalls[1].body.messages.find(
+      (message: ChatMessage) => message.role === "tool",
+    );
+    expect(String(toolMessage?.content)).toContain('"ok":true');
+
+    const payload = await readJson(response);
+    expect(payload.finishReason).toBe("stop");
+    expect(payload.toolsUsed).toEqual([
+      { name: "editor_setup", ok: true },
+      { name: "code_write", ok: true },
+      { name: "code_open", ok: true },
+    ]);
+  });
+
+  it("code_run 由模型在用户要求运行时调用且无 boardId，结果回喂模型", async () => {
+    const { fetchImpl, calls } = createMockFetch({
+      modelResponses: [
+        toolCallReply([
+          {
+            id: "c-4",
+            name: "code_run",
+            args: { command: "python3 demo/primes.py" },
+          },
+        ]),
+        textReply("运行完成"),
+      ],
+    });
+
+    const response = await handleChatRequest(makeRequest(), makeEnv(), {
+      fetchImpl,
+    });
+    expect(response.status).toBe(200);
+
+    const toolCall = mcpCallsOf(calls).find(
+      (call) => call.body.method === "tools/call",
+    );
+    expect(toolCall.body.params.name).toBe("code_run");
+    expect(toolCall.body.params.arguments).toEqual({
+      command: "python3 demo/primes.py",
+    });
+
+    const modelCalls = modelCallsOf(calls);
+    const toolMessage = modelCalls[1].body.messages.find(
+      (message: ChatMessage) => message.role === "tool",
+    );
+    expect(String(toolMessage?.content)).toContain('"ok":true');
+
+    const payload = await readJson(response);
+    expect(payload.toolsUsed).toEqual([{ name: "code_run", ok: true }]);
+    expect(payload.finishReason).toBe("stop");
+  });
+
+  it("代码工具幻觉 boardId：透传后由 MCP .strict() 以 isError 安全结果拒绝", async () => {
+    const strictRejection = {
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            ok: false,
+            code: "VALIDATION_FAILED",
+            message: "Invalid arguments",
+          }),
+        },
+      ],
+    };
+    const { fetchImpl, calls } = createMockFetch({
+      onToolCall: (name, args) => {
+        if (
+          name === "code_write" &&
+          typeof args === "object" &&
+          args !== null &&
+          "boardId" in args
+        ) {
+          return strictRejection;
+        }
+        return { ok: true };
+      },
+      modelResponses: [
+        toolCallReply([
+          {
+            id: "c-5",
+            name: "code_write",
+            args: { boardId: "chat-test", path: "fib.py", content: "x" },
+          },
+        ]),
+        textReply("已跳过非法调用"),
+      ],
+    });
+
+    const response = await handleChatRequest(makeRequest(), makeEnv(), {
+      fetchImpl,
+    });
+    expect(response.status).toBe(200);
+
+    const toolCall = mcpCallsOf(calls).find(
+      (call) => call.body.method === "tools/call",
+    );
+    expect(toolCall.body.params.arguments).toEqual({
+      boardId: "chat-test",
+      path: "fib.py",
+      content: "x",
+    });
+
+    const modelCalls = modelCallsOf(calls);
+    const toolMessage = modelCalls[1].body.messages.find(
+      (message: ChatMessage) => message.role === "tool",
+    );
+    expect(String(toolMessage?.content)).toContain("VALIDATION_FAILED");
+
+    const payload = await readJson(response);
+    expect(payload.toolsUsed).toEqual([{ name: "code_write", ok: false }]);
+    expect(payload.finishReason).toBe("stop");
+    const raw = JSON.stringify(payload);
+    expect(raw).not.toContain("boardId");
+    expectNoSecrets(raw);
   });
 });
