@@ -117,3 +117,14 @@
 - 三条有效箭头为 agent-planning→agent-tools、agent-tools→agent-memory、agent-memory→agent-planning，分别表示下发工具调用、执行结果写入记忆和上下文反馈。
 - 本次成功请求的实际耗时未记录，不据此宣称满足约 20 秒的时效目标，也不为补测耗时重复调用模型。
 - VS Code 的 Attempting to reconnect 提示属于独立问题，本次未点击 Reconnect Now 或 Reload Window，不影响白板聊天验收结论。
+
+## 第 2 课云端 VS Code 代码工具与运行加固里程碑（2026-12-18）
+
+- 四个 MCP 代码工具（editor_setup、code_write、code_open、code_run）经聊天白名单接入线上；白板工具仍强制 boardId，代码工具不注入、不要求也不接受 boardId。
+- 加固前线上运行曾返回 finished:false；事后 D1–D4 只读诊断证实 tmux main 存在、脚本已执行、终端显示缺少 argparse 必需参数 n 的错误且运行产物齐全。主要活假设 H1 为真实 OpenLabs exec 响应输出形状未被 extractOutput 提取；但既有时间戳不能证明各次轮询时退出码文件已存在，真实响应形状也未直接验证，因此 H1 未证实也未证伪。
+- 提交 7797017：extractOutput 增加白名单键的字符串数组与一层嵌套对象兼容（output 优先与 stdout/stderr 去重保持不变），轮询退出码改为完整数字匹配并限制为 0–255 安全整数，超范围继续轮询不伪造退出码。
+- 离线检查：定向测试 87/87；全仓 179 个测试文件、2991 passed、47 skipped、1 todo；TypeScript、ESLint、Prettier、生产构建、Token 扫描（逐 match 精确豁免 2 处虚构占位值）全部通过。
+- 部署 Version ID 为 0879fdef-45fe-4efc-8640-749726ae8827。
+- 本次加固后的真实恢复验收仅执行一次：/api/chat 返回 502（model/http/429，无 toolsUsed），加固效果仍未验证；本次未通过，未重试，不回滚部署。
+- 诊断期间 GitHub 推送曾因 Connection was reset 失败一次，网络恢复后成功；远端已同步至 7797017，工作区干净。
+- Reload Window（新终端未附加 tmux main 的显示问题）和模型上游恢复后的再次真实验收均未批准，留待后续。
