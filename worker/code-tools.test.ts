@@ -589,3 +589,100 @@ describe("Token 与上游错误安全", () => {
     expect(raw).not.toContain(PLK_TOKEN);
   });
 });
+
+// 以下为假设的兼容形状用例：仅验证 extractOutput 对可疑形状的解析
+// 与轮询的严格数字匹配，不声称这些形状就是真实 OpenLabs 响应。
+describe("假设的兼容形状下的轮询解析", () => {
+  it("stdout 为字符串数组时仍解析出退出码", async () => {
+    stubOpenLabs((call) => {
+      const command = commandOf(call);
+      if (command.includes(".exit")) {
+        return jsonResponse({ exit_code: 0, stdout: ["2"] });
+      }
+      if (command.includes(".log")) {
+        return jsonResponse({ exit_code: 0, stdout: "boom" });
+      }
+      return defaultExec();
+    });
+
+    const outcome = await callTool(makeEnv(), "code_run", {
+      command: "exit 2",
+    });
+    expect(outcome.content).toMatchObject({
+      ok: true,
+      finished: true,
+      exitCode: 2,
+      output: "boom",
+    });
+  });
+
+  it("data.output 浅层嵌套提取", async () => {
+    stubOpenLabs((call) => {
+      const command = commandOf(call);
+      if (command.includes(".exit")) {
+        return jsonResponse({ exitCode: 0, data: { output: "0" } });
+      }
+      if (command.includes(".log")) {
+        return jsonResponse({ exitCode: 0, data: { output: "ok" } });
+      }
+      return defaultExec();
+    });
+
+    const outcome = await callTool(makeEnv(), "code_run", {
+      command: "true",
+    });
+    expect(outcome.content).toMatchObject({
+      ok: true,
+      finished: true,
+      exitCode: 0,
+      output: "ok",
+    });
+  });
+
+  it("非空字符串 output 的优先级与去重不回归，白名单键不再追加", async () => {
+    stubOpenLabs((call) => {
+      const command = commandOf(call);
+      if (command.includes(".exit")) {
+        return jsonResponse({ exitCode: 0, output: "0" });
+      }
+      if (command.includes(".log")) {
+        return jsonResponse({
+          exitCode: 0,
+          output: "main-out",
+          stdout: "main-out",
+          result: "extra",
+        });
+      }
+      return defaultExec();
+    });
+
+    const outcome = await callTool(makeEnv(), "code_run", {
+      command: "true",
+    });
+    expect(outcome.content).toMatchObject({
+      ok: true,
+      finished: true,
+      exitCode: 0,
+      // 仅 output，不与 stdout/result 拼接
+      output: "main-out",
+    });
+  });
+
+  it("退出码文件内容非纯数字（如 2junk）时不误判为完成", async () => {
+    stubOpenLabs((call) => {
+      const command = commandOf(call);
+      if (command.includes(".exit")) {
+        return jsonResponse({ exitCode: 0, output: "2junk" });
+      }
+      return defaultExec();
+    });
+
+    const outcome = await callTool(makeEnv(), "code_run", {
+      command: "whatever",
+      timeoutMs: 1000,
+    });
+    expect(outcome.content.ok).toBe(true);
+    expect(outcome.content.finished).toBe(false);
+    expect(outcome.content.exitCode).toBeUndefined();
+  }, 20_000);
+});

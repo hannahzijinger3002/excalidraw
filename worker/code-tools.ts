@@ -135,26 +135,64 @@ const getOpenLabsConfig = (env: CodeToolsEnv): OpenLabsConfig => {
   return { apiBase, token };
 };
 
+// 白名单键：仅对这些字段做字符串、字符串数组与一层嵌套对象提取；
+// 不做任意键搜索或无限递归，避免把上游未知内容带入结果。
+const OUTPUT_FIELD_KEYS = [
+  "stdout",
+  "stderr",
+  "result",
+  "message",
+  "log",
+  "logs",
+  "data",
+  "text",
+] as const;
+
+const collectOutputText = (
+  value: unknown,
+  depth: number,
+  seen: Set<string>,
+  parts: string[],
+): void => {
+  if (typeof value === "string") {
+    if (value.length > 0 && !seen.has(value)) {
+      seen.add(value);
+      parts.push(value);
+    }
+    return;
+  }
+  if (depth >= 1) {
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectOutputText(item, depth, seen, parts);
+    }
+    return;
+  }
+  if (isRecord(value)) {
+    for (const key of ["output", ...OUTPUT_FIELD_KEYS] as const) {
+      if (key in value) {
+        collectOutputText(value[key], depth + 1, seen, parts);
+      }
+    }
+  }
+};
+
 const extractOutput = (result: unknown): string => {
   if (!isRecord(result)) {
     return "";
   }
+  // 既有优先级：非空字符串 output 直接使用，不与 stdout/stderr 拼接。
   if (typeof result.output === "string" && result.output.length > 0) {
     return result.output;
   }
   const seen = new Set<string>();
   const parts: string[] = [];
-  for (const key of ["stdout", "stderr"] as const) {
-    const candidate = result[key];
-    if (
-      typeof candidate !== "string" ||
-      candidate.length === 0 ||
-      seen.has(candidate)
-    ) {
-      continue;
+  for (const key of ["output", ...OUTPUT_FIELD_KEYS] as const) {
+    if (key in result) {
+      collectOutputText(result[key], 0, seen, parts);
     }
-    seen.add(candidate);
-    parts.push(candidate);
   }
   return parts.join("");
 };
@@ -407,9 +445,10 @@ const codeRun = async (
       10,
     );
     const trimmed = probe.output.trim();
-    if (trimmed.length > 0) {
-      const exitCode = Number.parseInt(trimmed, 10);
-      if (Number.isInteger(exitCode)) {
+    if (/^\d+$/.test(trimmed)) {
+      const exitCode = Number(trimmed);
+      // shell 退出码限制在 0–255；不安全整数或超范围时继续轮询，不伪造退出码。
+      if (Number.isSafeInteger(exitCode) && exitCode >= 0 && exitCode <= 255) {
         const log = await execRaw(
           config,
           `cat ${logPath} 2>/dev/null || true`,
