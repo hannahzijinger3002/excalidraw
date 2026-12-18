@@ -16,6 +16,10 @@ export type ErrorCode =
   | "OPENLABS_TIMEOUT"
   | "OPENLABS_UPSTREAM_ERROR"
   | "OPENLABS_INVALID_RESPONSE"
+  | "EDITOR_SETUP_FAILED"
+  | "CODE_WRITE_FAILED"
+  | "CODE_OPEN_FAILED"
+  | "CODE_RUN_FAILED"
   | "INTERNAL_ERROR";
 
 export class ApiError extends Error {
@@ -30,10 +34,12 @@ export class ApiError extends Error {
   }
 }
 
+export const DEFAULT_OPENLABS_API_URL =
+  "https://openlabs.live/api/builder-sandbox/v1";
 const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
 const CODE_SERVER_VERSION = "4.146.0";
 export const CODE_SERVER_PORT = 8080;
-const CODE_SERVER_BIN = `$HOME/.local/lib/code-server-${CODE_SERVER_VERSION}-linux-amd64/bin/code-server`;
+export const CODE_SERVER_BIN = `$HOME/.local/lib/code-server-${CODE_SERVER_VERSION}-linux-amd64/bin/code-server`;
 
 const START_POLL_TIMEOUT_MS = 90_000;
 const READY_POLL_TIMEOUT_MS = 20_000;

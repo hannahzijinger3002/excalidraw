@@ -5,6 +5,7 @@ import { handleMcpPost } from "./mcp";
 import {
   ApiError,
   CODE_SERVER_PORT,
+  DEFAULT_OPENLABS_API_URL,
   ensureCodeServerRunning,
   ensureSandboxStarted,
   openlabsFetch,
@@ -13,8 +14,6 @@ import {
 
 import type { BoardStore } from "./board-store";
 import type { PreviewLink } from "./openlabs";
-
-const DEFAULT_OPENLABS_API_URL = "https://openlabs.live/api/builder-sandbox/v1";
 
 const TOTAL_TIMEOUT_MS = 150_000;
 
@@ -139,7 +138,7 @@ export default {
         }
 
         try {
-          return await handleMcpPost(request, env.BOARD_STORE);
+          return await handleMcpPost(request, env);
         } catch {
           console.error("Unexpected error in MCP request");
           return errorResponse(

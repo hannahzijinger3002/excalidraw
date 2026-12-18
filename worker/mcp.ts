@@ -7,25 +7,34 @@ import {
   boardLayoutInputSchema,
   boardWriteInputSchema,
 } from "./board-types";
+import { registerCodeTools } from "./code-tools";
 
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
 import type { BoardStore } from "./board-store";
-import type { BoardResult } from "./board-types";
 
-const toToolResult = (result: BoardResult): CallToolResult => ({
-  ...(result.ok ? {} : { isError: true }),
+export interface McpEnv {
+  BOARD_STORE: DurableObjectNamespace<BoardStore>;
+  OPENLABS_TOKEN?: string;
+  OPENLABS_API_URL?: string;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const toToolResult = (result: unknown): CallToolResult => ({
+  ...(isRecord(result) && result.ok === true ? {} : { isError: true }),
   content: [
     {
       type: "text",
       text: JSON.stringify(result),
     },
   ],
-  structuredContent: { ...result },
+  structuredContent: isRecord(result) ? { ...result } : { value: result },
 });
 
 const runBoardOperation = async (
-  operation: () => Promise<BoardResult>,
+  operation: () => Promise<unknown>,
 ): Promise<CallToolResult> => {
   try {
     return toToolResult(await operation());
@@ -137,7 +146,7 @@ const registerBoardTools = (
 
 export const handleMcpPost = async (
   request: Request,
-  namespace: DurableObjectNamespace<BoardStore>,
+  env: McpEnv,
 ): Promise<Response> => {
   const server = new McpServer({
     name: "excalidraw-board",
@@ -148,7 +157,8 @@ export const handleMcpPost = async (
     enableJsonResponse: true,
   });
 
-  registerBoardTools(server, namespace);
+  registerBoardTools(server, env.BOARD_STORE);
+  registerCodeTools(server, env, toToolResult);
 
   let connected = false;
   try {
