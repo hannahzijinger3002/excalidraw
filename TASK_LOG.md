@@ -152,3 +152,10 @@
 - 真实恢复验收：/api/chat HTTP 200，耗时 59.02 秒，finishReason=stop；editor_setup ok:true，code_run ok:true。最终回复明确运行 python fib.py 10，输出 55，退出码 0。本次未再出现 OpenLabs 限流。
 - /api/chat Response 未展示 code_run 的 finished 字段，因此仅记录上述直接证据，不断言已直接核验 finished:true。终端或助手文本中的 55 不单独作为 finished/exitCode 的替代证据，但本次退出码 0 已由最终 Response 明确给出。
 - 本结果仅适用于当前已部署版本，为 7797017 输出解析加固提供正向真实证据；不能据此反推此前 finished:false 的原始根因。本地 e7fae6e 的 hooks、调用日志、runs_recent 和 CPU 检查尚未部署，不在本次验收范围内。
+
+## 第 2 课 MCP 工具 hooks 部署与 tools/list 验收受阻记录里程碑（2026-12-19）
+
+- hooks 批次已部署，Version ID 为 4bf66493-44c6-4ea3-afb3-624125b581a8；BoardStore、ToolLogStore 与 ASSETS 绑定均在部署输出中确认，部署未报告 migration 错误。对应代码提交 e7fae6e，任务日志提交 2675955；GitHub 远端仍为 5251820，两个本地提交尚未推送。
+- 部署后的直接 MCP tools/list 验收尚未完成。使用 workers.dev 与自定义域分别执行一次安全只读脚本，均在 initialize 阶段收到 HTTP 403，notifications/initialized、tools/list 和工具调用均未执行。应用代码核对显示：/api/mcp 非 POST 应返回 405，入站鉴权失败应返回 401，应用入站路径没有返回 403 的分支，因此 403 来源尚不能定位。
+- 自定义域无凭证 GET /api/mcp 曾返回 405，确认当时路由可达；后续无凭证 POST 诊断退出码 28、HTTP 000，未获得响应状态。上述现象不构成对边缘拦截、鉴权配置或具体网络根因的断言。未读取或打印 Secret，未自动重试。
+- 真实 hooks、runs_recent、CPU 拒绝与恢复、聊天七工具白名单均尚未验收。
