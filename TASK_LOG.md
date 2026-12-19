@@ -146,3 +146,9 @@
 - H1 与 7797017 的解析加固效果本次未得到验证，维持未证实也未证伪。
 - 正面结果：editor_setup 失败后未继续调用后续代码工具，失败即停止的安全顺序符合设计。
 - 本次验收后未点击 Retry、未追加聊天或云机器调用，未修改代码或配置；后续真实验收仍需单独批准。
+
+## 第 2 课云端 VS Code code_run 恢复验收记录里程碑（2026-12-19）
+
+- 真实恢复验收：/api/chat HTTP 200，耗时 59.02 秒，finishReason=stop；editor_setup ok:true，code_run ok:true。最终回复明确运行 python fib.py 10，输出 55，退出码 0。本次未再出现 OpenLabs 限流。
+- /api/chat Response 未展示 code_run 的 finished 字段，因此仅记录上述直接证据，不断言已直接核验 finished:true。终端或助手文本中的 55 不单独作为 finished/exitCode 的替代证据，但本次退出码 0 已由最终 Response 明确给出。
+- 本结果仅适用于当前已部署版本，为 7797017 输出解析加固提供正向真实证据；不能据此反推此前 finished:false 的原始根因。本地 e7fae6e 的 hooks、调用日志、runs_recent 和 CPU 检查尚未部署，不在本次验收范围内。
