@@ -3,6 +3,10 @@ import { z } from "zod";
 
 import { verifyBearerAuth } from "./auth";
 import { parseBoardId } from "./board-types";
+import { MCP_CLIENT_HEADER } from "./tool-hooks";
+import { getToolLogStore } from "./tool-log";
+
+import type { ToolLogStore } from "./tool-log";
 
 export interface ChatEnv {
   CHAT_PASSWORD?: string;
@@ -10,6 +14,7 @@ export interface ChatEnv {
   CHAT_API_KEY?: string;
   CHAT_MODEL?: string;
   MCP_KEY?: string;
+  TOOL_LOG_STORE?: DurableObjectNamespace<ToolLogStore>;
 }
 
 type FetchImpl = (
@@ -46,6 +51,7 @@ const CODE_TOOL_NAMES = [
 ] as const;
 const ALLOWED_TOOL_NAMES = [...BOARD_TOOL_NAMES, ...CODE_TOOL_NAMES];
 const BOARD_TOOL_NAME_SET = new Set<string>(BOARD_TOOL_NAMES);
+const CODE_TOOL_NAME_SET = new Set<string>(CODE_TOOL_NAMES);
 
 class ChatError extends Error {
   constructor(
@@ -199,6 +205,7 @@ const createMcpClient = (
 
   const rpcHeaders = (): Record<string, string> => ({
     Authorization: `Bearer ${mcpKey}`,
+    [MCP_CLIENT_HEADER]: "chat",
     "Content-Type": "application/json",
     Accept: "application/json, text/event-stream",
   });
@@ -364,6 +371,29 @@ const toolResultToText = (result: unknown): string => {
 
 const toolResultOk = (result: unknown): boolean =>
   !(isRecord(result) && result.isError === true);
+
+// 聊天侧本地拒绝只在聊天内部可见：直接写调用日志。
+// 幻觉工具名归一为 unknown，绝不把模型字符串原样写入。
+const recordChatToolRejection = async (
+  env: ChatEnv,
+  name: string,
+): Promise<void> => {
+  const namespace = env.TOOL_LOG_STORE;
+  if (!namespace) {
+    return;
+  }
+  const known = BOARD_TOOL_NAME_SET.has(name) || CODE_TOOL_NAME_SET.has(name);
+  try {
+    await getToolLogStore(namespace).record({
+      ts: Date.now(),
+      tool: known ? name : "unknown",
+      client: "chat",
+      status: "rejected",
+    });
+  } catch {
+    console.warn("Chat tool rejection log write failed");
+  }
+};
 
 interface ModelToolCall {
   id: string;
@@ -726,6 +756,7 @@ export const handleChatRequest = async (
         }
 
         if (rejected !== null) {
+          await recordChatToolRejection(env, name);
           conversation.push({
             role: "tool",
             tool_call_id: toolCall.id,

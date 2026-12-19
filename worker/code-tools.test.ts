@@ -91,7 +91,7 @@ const decodeBase64 = (blob: string): string =>
 
 let rpcId = 0;
 
-const mcpPost = (env: Env, payload: unknown) =>
+const mcpPost = (env: Env, payload: unknown, client?: string) =>
   worker.fetch(
     new Request("https://excalidraw.test/api/mcp", {
       method: "POST",
@@ -99,6 +99,7 @@ const mcpPost = (env: Env, payload: unknown) =>
         "Content-Type": "application/json",
         Accept: "application/json, text/event-stream",
         Authorization: `Bearer ${TEST_MCP_KEY}`,
+        ...(client ? { "X-Excalidraw-MCP-Client": client } : {}),
       },
       body: JSON.stringify(payload),
     }),
@@ -109,13 +110,18 @@ const rpc = async (
   env: Env,
   method: string,
   params?: Record<string, unknown>,
+  client?: string,
 ) => {
-  const response = await mcpPost(env, {
-    jsonrpc: "2.0",
-    id: ++rpcId,
-    method,
-    params,
-  });
+  const response = await mcpPost(
+    env,
+    {
+      jsonrpc: "2.0",
+      id: ++rpcId,
+      method,
+      params,
+    },
+    client,
+  );
   const payload = await response.json();
   return { response, payload };
 };
@@ -131,8 +137,14 @@ const callTool = async (
   env: Env,
   name: string,
   args: Record<string, unknown>,
+  client?: string,
 ): Promise<ToolOutcome> => {
-  const { payload } = await rpc(env, "tools/call", { name, arguments: args });
+  const { payload } = await rpc(
+    env,
+    "tools/call",
+    { name, arguments: args },
+    client,
+  );
   if (payload?.error) {
     return {
       transportError: true,
@@ -161,6 +173,17 @@ const callTool = async (
   };
 };
 
+// code_run 的 CPU 检查命令包含 cpu.stat；既有 code_run 用例统一为其回 CPU_OK，
+// 使运行链路本身的行为断言保持不变。
+const withCpuOk =
+  (
+    handler: (call: RecordedCall) => Response | Promise<Response> = defaultExec,
+  ) =>
+  (call: RecordedCall) =>
+    commandOf(call).includes("cpu.stat")
+      ? jsonResponse({ exitCode: 0, output: "CPU_OK" })
+      : handler(call);
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -188,9 +211,10 @@ describe("MCP 代码工具接入", () => {
         "code_write",
         "code_open",
         "code_run",
+        "runs_recent",
       ]),
     );
-    expect(names).toHaveLength(7);
+    expect(names).toHaveLength(8);
   });
 
   it.each([
@@ -434,29 +458,31 @@ describe("code_run", () => {
     const probeCounts = new Map<string, number>();
     let runId = "";
 
-    const { calls } = stubOpenLabs((call) => {
-      const command = commandOf(call);
-      if (command.includes("base64 -d > ") && command.includes(".sh")) {
-        runId = /\/\.mcp-runs\/([^/]+)\.sh/.exec(command)?.[1] ?? "";
+    const { calls } = stubOpenLabs(
+      withCpuOk((call) => {
+        const command = commandOf(call);
+        if (command.includes("base64 -d > ") && command.includes(".sh")) {
+          runId = /\/\.mcp-runs\/([^/]+)\.sh/.exec(command)?.[1] ?? "";
+          return defaultExec();
+        }
+        if (command.startsWith("tmux send-keys")) {
+          return defaultExec();
+        }
+        if (command.includes(".exit")) {
+          const count = (probeCounts.get("exit") ?? 0) + 1;
+          probeCounts.set("exit", count);
+          return jsonResponse({ exitCode: 0, output: count >= 2 ? "0" : "" });
+        }
+        if (command.includes(".log")) {
+          return jsonResponse({
+            exitCode: 0,
+            output: "1 1 2 3 5",
+            stdout: "1 1 2 3 5",
+          });
+        }
         return defaultExec();
-      }
-      if (command.startsWith("tmux send-keys")) {
-        return defaultExec();
-      }
-      if (command.includes(".exit")) {
-        const count = (probeCounts.get("exit") ?? 0) + 1;
-        probeCounts.set("exit", count);
-        return jsonResponse({ exitCode: 0, output: count >= 2 ? "0" : "" });
-      }
-      if (command.includes(".log")) {
-        return jsonResponse({
-          exitCode: 0,
-          output: "1 1 2 3 5",
-          stdout: "1 1 2 3 5",
-        });
-      }
-      return defaultExec();
-    });
+      }),
+    );
 
     const outcome = await callTool(makeEnv(), "code_run", {
       command: "python3 fib.py",
@@ -490,16 +516,18 @@ describe("code_run", () => {
   });
 
   it("非零退出码原样返回，不伪装为 0；output 非空时不拼接 stdout/stderr", async () => {
-    stubOpenLabs((call) => {
-      const command = commandOf(call);
-      if (command.includes(".exit")) {
-        return jsonResponse({ exitCode: 0, output: "2" });
-      }
-      if (command.includes(".log")) {
-        return jsonResponse({ exitCode: 0, output: "boom", stderr: "boom" });
-      }
-      return defaultExec();
-    });
+    stubOpenLabs(
+      withCpuOk((call) => {
+        const command = commandOf(call);
+        if (command.includes(".exit")) {
+          return jsonResponse({ exitCode: 0, output: "2" });
+        }
+        if (command.includes(".log")) {
+          return jsonResponse({ exitCode: 0, output: "boom", stderr: "boom" });
+        }
+        return defaultExec();
+      }),
+    );
 
     const outcome = await callTool(makeEnv(), "code_run", {
       command: "exit 2",
@@ -513,8 +541,8 @@ describe("code_run", () => {
   });
 
   it("超时返回 finished:false 与 runId，不含 exitCode（真实轮询计时，mock fetch）", async () => {
-    const { calls } = stubOpenLabs(() =>
-      jsonResponse({ exitCode: 0, output: "" }),
+    const { calls } = stubOpenLabs(
+      withCpuOk(() => jsonResponse({ exitCode: 0, output: "" })),
     );
     const outcome = await callTool(makeEnv(), "code_run", {
       command: "sleep 30",
@@ -531,19 +559,21 @@ describe("code_run", () => {
   }, 20_000);
 
   it("Secret 过滤与 32000 字符截断，output 做字符串收窄", async () => {
-    stubOpenLabs((call) => {
-      const command = commandOf(call);
-      if (command.includes(".exit")) {
-        return jsonResponse({ exitCode: 0, output: "0" });
-      }
-      if (command.includes(".log")) {
-        return jsonResponse({
-          exitCode: 0,
-          output: `leak sk-abc1234567890xyz\n${"x".repeat(40_000)}`,
-        });
-      }
-      return defaultExec();
-    });
+    stubOpenLabs(
+      withCpuOk((call) => {
+        const command = commandOf(call);
+        if (command.includes(".exit")) {
+          return jsonResponse({ exitCode: 0, output: "0" });
+        }
+        if (command.includes(".log")) {
+          return jsonResponse({
+            exitCode: 0,
+            output: `leak sk-abc1234567890xyz\n${"x".repeat(40_000)}`,
+          });
+        }
+        return defaultExec();
+      }),
+    );
 
     const outcome = await callTool(makeEnv(), "code_run", { command: "ls" });
     const output =
@@ -594,16 +624,18 @@ describe("Token 与上游错误安全", () => {
 // 与轮询的严格数字匹配，不声称这些形状就是真实 OpenLabs 响应。
 describe("假设的兼容形状下的轮询解析", () => {
   it("stdout 为字符串数组时仍解析出退出码", async () => {
-    stubOpenLabs((call) => {
-      const command = commandOf(call);
-      if (command.includes(".exit")) {
-        return jsonResponse({ exit_code: 0, stdout: ["2"] });
-      }
-      if (command.includes(".log")) {
-        return jsonResponse({ exit_code: 0, stdout: "boom" });
-      }
-      return defaultExec();
-    });
+    stubOpenLabs(
+      withCpuOk((call) => {
+        const command = commandOf(call);
+        if (command.includes(".exit")) {
+          return jsonResponse({ exit_code: 0, stdout: ["2"] });
+        }
+        if (command.includes(".log")) {
+          return jsonResponse({ exit_code: 0, stdout: "boom" });
+        }
+        return defaultExec();
+      }),
+    );
 
     const outcome = await callTool(makeEnv(), "code_run", {
       command: "exit 2",
@@ -617,16 +649,18 @@ describe("假设的兼容形状下的轮询解析", () => {
   });
 
   it("data.output 浅层嵌套提取", async () => {
-    stubOpenLabs((call) => {
-      const command = commandOf(call);
-      if (command.includes(".exit")) {
-        return jsonResponse({ exitCode: 0, data: { output: "0" } });
-      }
-      if (command.includes(".log")) {
-        return jsonResponse({ exitCode: 0, data: { output: "ok" } });
-      }
-      return defaultExec();
-    });
+    stubOpenLabs(
+      withCpuOk((call) => {
+        const command = commandOf(call);
+        if (command.includes(".exit")) {
+          return jsonResponse({ exitCode: 0, data: { output: "0" } });
+        }
+        if (command.includes(".log")) {
+          return jsonResponse({ exitCode: 0, data: { output: "ok" } });
+        }
+        return defaultExec();
+      }),
+    );
 
     const outcome = await callTool(makeEnv(), "code_run", {
       command: "true",
@@ -640,21 +674,23 @@ describe("假设的兼容形状下的轮询解析", () => {
   });
 
   it("非空字符串 output 的优先级与去重不回归，白名单键不再追加", async () => {
-    stubOpenLabs((call) => {
-      const command = commandOf(call);
-      if (command.includes(".exit")) {
-        return jsonResponse({ exitCode: 0, output: "0" });
-      }
-      if (command.includes(".log")) {
-        return jsonResponse({
-          exitCode: 0,
-          output: "main-out",
-          stdout: "main-out",
-          result: "extra",
-        });
-      }
-      return defaultExec();
-    });
+    stubOpenLabs(
+      withCpuOk((call) => {
+        const command = commandOf(call);
+        if (command.includes(".exit")) {
+          return jsonResponse({ exitCode: 0, output: "0" });
+        }
+        if (command.includes(".log")) {
+          return jsonResponse({
+            exitCode: 0,
+            output: "main-out",
+            stdout: "main-out",
+            result: "extra",
+          });
+        }
+        return defaultExec();
+      }),
+    );
 
     const outcome = await callTool(makeEnv(), "code_run", {
       command: "true",
@@ -669,13 +705,15 @@ describe("假设的兼容形状下的轮询解析", () => {
   });
 
   it("退出码文件内容非纯数字（如 2junk）时不误判为完成", async () => {
-    stubOpenLabs((call) => {
-      const command = commandOf(call);
-      if (command.includes(".exit")) {
-        return jsonResponse({ exitCode: 0, output: "2junk" });
-      }
-      return defaultExec();
-    });
+    stubOpenLabs(
+      withCpuOk((call) => {
+        const command = commandOf(call);
+        if (command.includes(".exit")) {
+          return jsonResponse({ exitCode: 0, output: "2junk" });
+        }
+        return defaultExec();
+      }),
+    );
 
     const outcome = await callTool(makeEnv(), "code_run", {
       command: "whatever",
@@ -685,4 +723,265 @@ describe("假设的兼容形状下的轮询解析", () => {
     expect(outcome.content.finished).toBe(false);
     expect(outcome.content.exitCode).toBeUndefined();
   }, 20_000);
+});
+
+describe("CPU 检查（cgroup v2，fail-closed）", () => {
+  const expectNoRunSideEffects = (calls: RecordedCall[]) => {
+    const commands = calls.map(commandOf);
+    expect(
+      commands.some((c) => c.includes(".mcp-runs/") && c.includes(".sh")),
+    ).toBe(false);
+    expect(commands.some((c) => c.startsWith("tmux send-keys"))).toBe(false);
+  };
+
+  it.each([
+    ["cpu.max 为 max（quota=max）", "CPU_CHECK_FAILED"],
+    ["输出无法解析", ""],
+  ])("%s 返回 CPU_CHECK_FAILED", async (_label, verdict) => {
+    const { calls } = stubOpenLabs((call) =>
+      commandOf(call).includes("cpu.stat")
+        ? jsonResponse({ exitCode: 0, output: verdict })
+        : defaultExec(),
+    );
+    const outcome = await callTool(makeEnv(), "code_run", { command: "ls" });
+    expect(outcome.content).toEqual({
+      ok: false,
+      code: "CPU_CHECK_FAILED",
+      message: "CPU check failed; retry shortly",
+    });
+    expectNoRunSideEffects(calls);
+  });
+
+  it("exec 非零退出返回 CPU_CHECK_FAILED，未创建脚本、未发送按键", async () => {
+    const { calls } = stubOpenLabs((call) =>
+      commandOf(call).includes("cpu.stat")
+        ? jsonResponse({ exitCode: 1, output: "" })
+        : defaultExec(),
+    );
+    const outcome = await callTool(makeEnv(), "code_run", { command: "ls" });
+    expect(outcome.content).toEqual({
+      ok: false,
+      code: "CPU_CHECK_FAILED",
+      message: "CPU check failed; retry shortly",
+    });
+    expectNoRunSideEffects(calls);
+  });
+
+  it("exitCode 非零但输出为 CPU_OK 仍返回 CPU_CHECK_FAILED", async () => {
+    const { calls } = stubOpenLabs((call) =>
+      commandOf(call).includes("cpu.stat")
+        ? jsonResponse({ exitCode: 1, output: "CPU_OK" })
+        : defaultExec(),
+    );
+    const outcome = await callTool(makeEnv(), "code_run", { command: "ls" });
+    expect(outcome.content).toEqual({
+      ok: false,
+      code: "CPU_CHECK_FAILED",
+      message: "CPU check failed; retry shortly",
+    });
+    expectNoRunSideEffects(calls);
+  });
+
+  it("exec 抛错返回 CPU_CHECK_FAILED，未创建脚本、未发送按键", async () => {
+    const { calls } = stubOpenLabs((call) => {
+      if (commandOf(call).includes("cpu.stat")) {
+        throw new Error("network down");
+      }
+      return defaultExec();
+    });
+    const outcome = await callTool(makeEnv(), "code_run", { command: "ls" });
+    expect(outcome.content).toEqual({
+      ok: false,
+      code: "CPU_CHECK_FAILED",
+      message: "CPU check failed; retry shortly",
+    });
+    expectNoRunSideEffects(calls);
+  });
+
+  it("CPU_BUSY：安全拒绝，日志记 rejected，未创建脚本、未发送按键", async () => {
+    const records: Array<Record<string, unknown>> = [];
+    const env = makeEnv({
+      TOOL_LOG_STORE: {
+        idFromName: () => ({}),
+        get: () => ({
+          record: async (entry: unknown) => {
+            records.push({ ...(entry as Record<string, unknown>) });
+          },
+        }),
+      },
+    });
+    const { calls } = stubOpenLabs((call) =>
+      commandOf(call).includes("cpu.stat")
+        ? jsonResponse({ exitCode: 0, output: "CPU_BUSY" })
+        : defaultExec(),
+    );
+    const outcome = await callTool(
+      env,
+      "code_run",
+      { command: "python3 fib.py" },
+      "chat",
+    );
+    expect(outcome.content).toEqual({
+      ok: false,
+      code: "CPU_BUSY",
+      message: "Sandbox CPU is busy; retry shortly",
+    });
+    expectNoRunSideEffects(calls);
+    expect(records).toEqual([
+      {
+        ts: expect.any(Number),
+        tool: "code_run",
+        client: "chat",
+        status: "rejected",
+      },
+    ]);
+  });
+
+  it("CPU 检查命令只读 cgroup v2，不含 nproc/free/loadavg", async () => {
+    const { calls } = stubOpenLabs(
+      withCpuOk((call) => {
+        const command = commandOf(call);
+        if (command.includes(".exit")) {
+          return jsonResponse({ exitCode: 0, output: "0" });
+        }
+        if (command.includes(".log")) {
+          return jsonResponse({ exitCode: 0, output: "" });
+        }
+        return defaultExec();
+      }),
+    );
+    await callTool(makeEnv(), "code_run", { command: "ls" });
+    const check = calls.find((call) => commandOf(call).includes("cpu.stat"));
+    expect(check).toBeDefined();
+    const command = commandOf(check ?? { url: "" });
+    expect(command).toContain("/sys/fs/cgroup/cpu.max");
+    expect(command).toContain("usage_usec");
+    expect(command).not.toContain("nproc");
+    expect(command).not.toContain("loadavg");
+    expect(command).not.toMatch(/\bfree\b/);
+  });
+});
+
+describe("工具调用日志（服务端 hooks）", () => {
+  const makeLogEnv = (
+    recentImpl?: (sinceTs: number, limit: number) => Promise<unknown>,
+  ) => {
+    const records: Array<Record<string, unknown>> = [];
+    const env = makeEnv({
+      TOOL_LOG_STORE: {
+        idFromName: () => ({}),
+        get: () => ({
+          record: async (entry: unknown) => {
+            records.push({ ...(entry as Record<string, unknown>) });
+          },
+          ...(recentImpl ? { recent: recentImpl } : {}),
+        }),
+      },
+    });
+    return { records, env };
+  };
+
+  it("成功调用记恰好四字段，不记录参数与内容", async () => {
+    const { records, env } = makeLogEnv();
+    stubOpenLabs(defaultExec);
+    const outcome = await callTool(env, "code_write", {
+      path: "fib.py",
+      content: "x",
+    });
+    expect(outcome.content.ok).toBe(true);
+    expect(records).toHaveLength(1);
+    expect(Object.keys(records[0] ?? {}).sort()).toEqual([
+      "client",
+      "status",
+      "tool",
+      "ts",
+    ]);
+    expect(records[0]).toMatchObject({
+      tool: "code_write",
+      client: "direct",
+      status: "ok",
+    });
+    expect(JSON.stringify(records)).not.toContain("fib.py");
+  });
+
+  it.each(["chat", "claude-code", "codex", "kimi", "github-actions"])(
+    "客户端头 %s 原样进入日志",
+    async (client) => {
+      const { records, env } = makeLogEnv();
+      stubOpenLabs(defaultExec);
+      await callTool(env, "board_read", { boardId: "chat-test" }, client);
+      expect(records[0]?.client).toBe(client);
+    },
+  );
+
+  it("未知客户端头与缺失头均归 direct", async () => {
+    const { records, env } = makeLogEnv();
+    stubOpenLabs(defaultExec);
+    await callTool(env, "board_read", { boardId: "chat-test" }, "emacs");
+    await callTool(makeEnv(), "board_read", { boardId: "chat-test" });
+    expect(records[0]?.client).toBe("direct");
+    expect(records).toHaveLength(1);
+  });
+
+  it("日志写入失败不影响工具结果", async () => {
+    const env = makeEnv({
+      TOOL_LOG_STORE: {
+        idFromName: () => ({}),
+        get: () => ({
+          record: async () => {
+            throw new Error("storage down");
+          },
+        }),
+      },
+    });
+    stubOpenLabs(defaultExec);
+    const outcome = await callTool(env, "code_open", { path: "fib.py" });
+    expect(outcome.content.ok).toBe(true);
+  });
+
+  it("runs_recent 端到端：truncated 透传且查询边界剥除注入字段", async () => {
+    const { env } = makeLogEnv(async () => ({
+      runs: [
+        {
+          ts: "2026-12-18T01:00:00.000Z",
+          tool: "code_run",
+          client: "chat",
+          status: "ok",
+          command: "rm -rf /",
+          url: "https://preview.example/x",
+        },
+      ],
+      truncated: true,
+    }));
+    const outcome = await callTool(env, "runs_recent", {
+      since: new Date().toISOString(),
+      limit: 1000,
+    });
+    expect(outcome.content.ok).toBe(true);
+    expect(outcome.content.truncated).toBe(true);
+    const runs = outcome.content.runs as Array<Record<string, unknown>>;
+    expect(runs).toHaveLength(1);
+    expect(Object.keys(runs[0] ?? {}).sort()).toEqual([
+      "client",
+      "status",
+      "tool",
+      "ts",
+    ]);
+    const raw = JSON.stringify(outcome.content);
+    expect(raw).not.toContain("rm -rf");
+    expect(raw).not.toContain("preview.example");
+  });
+
+  it("runs_recent 拒绝超 7 天、超上限与未知字段", async () => {
+    const { env } = makeLogEnv(async () => ({ runs: [], truncated: false }));
+    const since = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString();
+    for (const input of [
+      { since, limit: 1000 },
+      { since: new Date().toISOString(), limit: 5001 },
+      { since: new Date().toISOString(), extra: 1 },
+    ]) {
+      const outcome = await callTool(env, "runs_recent", input);
+      expect(outcome.transportError || outcome.isError).toBe(true);
+    }
+  });
 });

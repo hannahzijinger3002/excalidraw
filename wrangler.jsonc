@@ -20,6 +20,10 @@
       {
         "name": "BOARD_STORE",
         "class_name": "BoardStore"
+      },
+      {
+        "name": "TOOL_LOG_STORE",
+        "class_name": "ToolLogStore"
       }
     ]
   },
@@ -27,6 +31,10 @@
     {
       "tag": "v1",
       "new_sqlite_classes": ["BoardStore"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["ToolLogStore"]
     }
   ]
 }

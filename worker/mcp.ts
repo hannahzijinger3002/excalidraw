@@ -3,18 +3,31 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { z } from "zod";
 
 import {
+  MCP_CLIENT_HEADER,
+  normalizeMcpClient,
+  withToolHooks,
+} from "./tool-hooks";
+import {
+  getToolLogStore,
+  queryRunsRecent,
+  runsRecentInputSchema,
+} from "./tool-log";
+import {
   boardIdSchema,
   boardLayoutInputSchema,
   boardWriteInputSchema,
 } from "./board-types";
 import { registerCodeTools } from "./code-tools";
 
+import type { ToolHooksContext } from "./tool-hooks";
+import type { ToolLogStore } from "./tool-log";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
 import type { BoardStore } from "./board-store";
 
 export interface McpEnv {
   BOARD_STORE: DurableObjectNamespace<BoardStore>;
+  TOOL_LOG_STORE?: DurableObjectNamespace<ToolLogStore>;
   OPENLABS_TOKEN?: string;
   OPENLABS_API_URL?: string;
 }
@@ -69,7 +82,9 @@ const getBoardStore = (
 const registerBoardTools = (
   server: McpServer,
   namespace: DurableObjectNamespace<BoardStore>,
+  hooks: ToolHooksContext,
 ): void => {
+  const { client, writer } = hooks;
   server.registerTool(
     "board_read",
     {
@@ -87,7 +102,14 @@ const registerBoardTools = (
       },
     },
     async ({ boardId }) =>
-      runBoardOperation(() => getBoardStore(namespace, boardId).read(boardId)),
+      runBoardOperation(() =>
+        withToolHooks({
+          name: "board_read",
+          client,
+          writer,
+          handler: () => getBoardStore(namespace, boardId).read(boardId),
+        }),
+      ),
   );
 
   server.registerTool(
@@ -112,7 +134,13 @@ const registerBoardTools = (
     },
     async ({ boardId, items }) =>
       runBoardOperation(() =>
-        getBoardStore(namespace, boardId).write(boardId, items),
+        withToolHooks({
+          name: "board_write",
+          client,
+          writer,
+          handler: () =>
+            getBoardStore(namespace, boardId).write(boardId, items),
+        }),
       ),
   );
 
@@ -135,12 +163,58 @@ const registerBoardTools = (
       },
     },
     async ({ boardId, mode }) =>
-      runBoardOperation(() => {
-        const store = getBoardStore(namespace, boardId);
-        return mode === undefined
-          ? store.read(boardId)
-          : store.layout(boardId, mode);
-      }),
+      runBoardOperation(() =>
+        withToolHooks({
+          name: "board_layout",
+          client,
+          writer,
+          handler: () => {
+            const store = getBoardStore(namespace, boardId);
+            return mode === undefined
+              ? store.read(boardId)
+              : store.layout(boardId, mode);
+          },
+        }),
+      ),
+  );
+};
+
+const registerRunsRecentTool = (
+  server: McpServer,
+  env: McpEnv,
+  hooks: ToolHooksContext,
+): void => {
+  const { client, writer } = hooks;
+  server.registerTool(
+    "runs_recent",
+    {
+      title: "Recent tool runs",
+      description:
+        "Return recent MCP tool invocation metadata (ts, tool, client, " +
+        "status, truncated) for daily report statistics. Metadata only: " +
+        "no arguments, file content, commands, outputs, or URLs.",
+      inputSchema: runsRecentInputSchema,
+      annotations: {
+        readOnlyHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (args) =>
+      toToolResult(
+        await withToolHooks({
+          name: "runs_recent",
+          client,
+          writer,
+          handler: () =>
+            env.TOOL_LOG_STORE
+              ? queryRunsRecent(env.TOOL_LOG_STORE, args)
+              : Promise.resolve({
+                  ok: false as const,
+                  code: "INTERNAL_ERROR" as const,
+                  message: "Tool log is not configured",
+                }),
+        }),
+      ),
   );
 };
 
@@ -148,6 +222,19 @@ export const handleMcpPost = async (
   request: Request,
   env: McpEnv,
 ): Promise<Response> => {
+  const client = normalizeMcpClient(request.headers.get(MCP_CLIENT_HEADER));
+  const logNamespace = env.TOOL_LOG_STORE;
+  const hooks: ToolHooksContext = {
+    client,
+    ...(logNamespace
+      ? {
+          writer: {
+            record: (entry) => getToolLogStore(logNamespace).record(entry),
+          },
+        }
+      : {}),
+  };
+
   const server = new McpServer({
     name: "excalidraw-board",
     version: "1.0.0",
@@ -157,8 +244,9 @@ export const handleMcpPost = async (
     enableJsonResponse: true,
   });
 
-  registerBoardTools(server, env.BOARD_STORE);
-  registerCodeTools(server, env, toToolResult);
+  registerBoardTools(server, env.BOARD_STORE, hooks);
+  registerCodeTools(server, env, toToolResult, hooks);
+  registerRunsRecentTool(server, env, hooks);
 
   let connected = false;
   try {

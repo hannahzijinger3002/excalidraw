@@ -1076,4 +1076,125 @@ describe("代码工具接入", () => {
     expect(raw).not.toContain("boardId");
     expectNoSecrets(raw);
   });
+
+  it("聊天内部 MCP 请求均带 X-Excalidraw-MCP-Client: chat 头", async () => {
+    const { fetchImpl, calls } = createMockFetch({
+      modelResponses: [textReply("好的")],
+    });
+    const response = await handleChatRequest(makeRequest(), makeEnv(), {
+      fetchImpl,
+    });
+    expect(response.status).toBe(200);
+    const mcpCalls = mcpCallsOf(calls);
+    expect(mcpCalls.length).toBeGreaterThan(0);
+    for (const call of mcpCalls) {
+      expect(call.headers["x-excalidraw-mcp-client"]).toBe("chat");
+    }
+  });
+
+  it("tools/list 含 runs_recent 时模型仍只暴露 7 个工具；模型请求它按未知工具拒绝并记 unknown 日志", async () => {
+    const records: Array<Record<string, unknown>> = [];
+    const logStore = {
+      idFromName: () => ({}),
+      get: () => ({
+        record: async (entry: unknown) => {
+          records.push({ ...(entry as Record<string, unknown>) });
+        },
+      }),
+    };
+    const { fetchImpl, calls } = createMockFetch({
+      tools: [
+        ...ALL_TOOLS,
+        {
+          name: "runs_recent",
+          description: "Recent tool runs",
+          inputSchema: { type: "object", properties: {} },
+        },
+      ],
+      modelResponses: [
+        toolCallReply([{ id: "c-8", name: "runs_recent", args: {} }]),
+        textReply("已跳过"),
+      ],
+    });
+    const response = await handleChatRequest(
+      makeRequest(),
+      makeEnv({
+        TOOL_LOG_STORE: logStore as unknown as NonNullable<
+          Env["TOOL_LOG_STORE"]
+        >,
+      }),
+      { fetchImpl },
+    );
+    expect(response.status).toBe(200);
+    const modelCalls = modelCallsOf(calls);
+    const modelToolNames = modelCalls[0].body.tools.map(
+      (tool: ModelToolEntry) => tool.function.name,
+    );
+    expect(modelToolNames).toHaveLength(7);
+    expect(modelToolNames).not.toContain("runs_recent");
+    expect(
+      mcpCallsOf(calls).some(
+        (call) =>
+          call.body.method === "tools/call" &&
+          call.body.params.name === "runs_recent",
+      ),
+    ).toBe(false);
+    expect(records).toEqual([
+      {
+        ts: expect.any(Number),
+        tool: "unknown",
+        client: "chat",
+        status: "rejected",
+      },
+    ]);
+  });
+
+  it("聊天本地拒绝写日志：幻觉工具名记 unknown，boardId 不符记原名，均恰好四字段", async () => {
+    const records: Array<Record<string, unknown>> = [];
+    const logStore = {
+      idFromName: () => ({}),
+      get: () => ({
+        record: async (entry: unknown) => {
+          records.push({ ...(entry as Record<string, unknown>) });
+        },
+      }),
+    };
+    const { fetchImpl } = createMockFetch({
+      modelResponses: [
+        toolCallReply([{ id: "c-9", name: "runs_recent", args: {} }]),
+        toolCallReply([
+          {
+            id: "c-10",
+            name: "board_write",
+            args: { boardId: "other", items: [] },
+          },
+        ]),
+        textReply("完成"),
+      ],
+    });
+    const response = await handleChatRequest(
+      makeRequest(),
+      makeEnv({
+        TOOL_LOG_STORE: logStore as unknown as NonNullable<
+          Env["TOOL_LOG_STORE"]
+        >,
+      }),
+      { fetchImpl },
+    );
+    expect(response.status).toBe(200);
+    expect(records).toEqual([
+      {
+        ts: expect.any(Number),
+        tool: "unknown",
+        client: "chat",
+        status: "rejected",
+      },
+      {
+        ts: expect.any(Number),
+        tool: "board_write",
+        client: "chat",
+        status: "rejected",
+      },
+    ]);
+  });
 });

@@ -8,6 +8,19 @@ export default defineConfig({
     // resolve workspace packages (linked through node_modules) to their
     // sources: see the "excalidraw-source" condition in their `exports`
     conditions: ["excalidraw-source"],
+    alias: [
+      {
+        // 正则全等精确匹配 cloudflare:workers，仅 vitest 使用；
+        // 生产构建走 wrangler/esbuild，不读取本配置，不受影响。
+        find: /^cloudflare:workers$/,
+        replacement: fileURLToPath(
+          new URL(
+            "./worker/test-utils/cloudflare-workers-stub.ts",
+            import.meta.url,
+          ),
+        ),
+      },
+    ],
   },
   //@ts-ignore
   test: {

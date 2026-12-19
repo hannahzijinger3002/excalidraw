@@ -13,6 +13,7 @@ import {
 } from "./openlabs";
 
 import type { BoardStore } from "./board-store";
+import type { ToolLogStore } from "./tool-log";
 import type { PreviewLink } from "./openlabs";
 
 const TOTAL_TIMEOUT_MS = 150_000;
@@ -24,6 +25,7 @@ interface Env {
   OPENLABS_TOKEN?: string;
   OPENLABS_API_URL?: string;
   BOARD_STORE: DurableObjectNamespace<BoardStore>;
+  TOOL_LOG_STORE?: DurableObjectNamespace<ToolLogStore>;
   MCP_KEY?: string;
   CHAT_PASSWORD?: string;
   CHAT_API_URL?: string;
@@ -255,3 +257,4 @@ export default {
 };
 
 export { BoardStore } from "./board-store";
+export { ToolLogStore } from "./tool-log";

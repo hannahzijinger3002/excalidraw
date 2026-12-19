@@ -20,6 +20,8 @@ export type ErrorCode =
   | "CODE_WRITE_FAILED"
   | "CODE_OPEN_FAILED"
   | "CODE_RUN_FAILED"
+  | "CPU_BUSY"
+  | "CPU_CHECK_FAILED"
   | "INTERNAL_ERROR";
 
 export class ApiError extends Error {

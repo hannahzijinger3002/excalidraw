@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { ToolRejectedError, withToolHooks } from "./tool-hooks";
+
 import {
   ApiError,
   CODE_SERVER_BIN,
@@ -11,6 +13,7 @@ import {
 } from "./openlabs";
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { ToolHooksContext } from "./tool-hooks";
 
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
@@ -27,6 +30,8 @@ const MAX_WRITE_CONTENT_CHARS = 100_000;
 const MAX_OUTPUT_CHARS = 32_000;
 const CODE_RUN_POLL_INTERVAL_MS = 1_000;
 const CODE_RUN_MAX_POLL_MS = 65_000;
+const CPU_CHECK_TIMEOUT_SECONDS = 10;
+const CPU_BUSY_THRESHOLD = 0.8;
 
 const PATH_PATTERN = /^[A-Za-z0-9._\-/]+$/;
 
@@ -232,6 +237,64 @@ const execChecked = async (
   const { exitCode } = await execRaw(config, command, timeoutSeconds);
   if (exitCode !== 0) {
     throw new ApiError(502, code, message);
+  }
+};
+
+// 只读 cgroup v2：不用 nproc/free//proc/loadavg 的宿主机数据。
+// 任何无法确认空闲的情况都判 CPU_CHECK_FAILED（fail-closed），无 env 开关。
+const CPU_CHECK_COMMAND = [
+  "cpu_max=$(cat /sys/fs/cgroup/cpu.max 2>/dev/null)",
+  "usage_before=$(awk '$1 == \"usage_usec\" { print $2 }' /sys/fs/cgroup/cpu.stat 2>/dev/null)",
+  "nanos_before=$(date +%s%N)",
+  "sleep 1",
+  "usage_after=$(awk '$1 == \"usage_usec\" { print $2 }' /sys/fs/cgroup/cpu.stat 2>/dev/null)",
+  "nanos_after=$(date +%s%N)",
+  'if [ -z "$cpu_max" ] || [ -z "$usage_before" ] || [ -z "$usage_after" ] || [ -z "$nanos_before" ] || [ -z "$nanos_after" ]; then echo CPU_CHECK_FAILED; exit 0; fi',
+  `quota=\${cpu_max%% *}`,
+  `period=\${cpu_max##* }`,
+  `if [ "$cpu_max" != "$quota $period" ] || [ "$period" != "\${period%% *}" ]; then echo CPU_CHECK_FAILED; exit 0; fi`,
+  'if [ "$quota" = "max" ]; then echo CPU_CHECK_FAILED; exit 0; fi',
+  'case "$quota$period$usage_before$usage_after$nanos_before$nanos_after" in *[!0-9]*) echo CPU_CHECK_FAILED; exit 0 ;; esac',
+  `elapsed=$((nanos_after - nanos_before))`,
+  'if [ "$quota" -le 0 ] || [ "$period" -le 0 ] || [ "$elapsed" -le 0 ]; then echo CPU_CHECK_FAILED; exit 0; fi',
+  'if [ "$usage_after" -lt "$usage_before" ]; then echo CPU_CHECK_FAILED; exit 0; fi',
+  `awk -v u1="$usage_before" -v u2="$usage_after" -v q="$quota" -v p="$period" -v e="$elapsed" 'BEGIN { delta = u2 - u1; frac = (delta * 1000 / e) / (q / p); if (frac >= ${CPU_BUSY_THRESHOLD}) print "CPU_BUSY"; else print "CPU_OK"; }'`,
+].join("\n");
+
+type CpuCheckExec = Awaited<ReturnType<typeof execRaw>>;
+
+const checkSandboxCpu = async (config: OpenLabsConfig): Promise<void> => {
+  const toCheckFailed = (): ApiError =>
+    new ApiError(
+      502,
+      "CPU_CHECK_FAILED",
+      "CPU check failed; retry shortly",
+      true,
+      5,
+    );
+  let result: CpuCheckExec;
+  try {
+    result = await execRaw(
+      config,
+      CPU_CHECK_COMMAND,
+      CPU_CHECK_TIMEOUT_SECONDS,
+    );
+  } catch {
+    throw toCheckFailed();
+  }
+  // 显式要求退出码为 0：即使输出恰为 CPU_OK，非零退出也判检查失败。
+  if (getExitCode(result) !== 0) {
+    throw toCheckFailed();
+  }
+  const verdict = extractOutput(result).trim();
+  if (verdict === "CPU_BUSY") {
+    throw new ToolRejectedError(
+      "CPU_BUSY",
+      "Sandbox CPU is busy; retry shortly",
+    );
+  }
+  if (verdict !== "CPU_OK") {
+    throw toCheckFailed();
   }
 };
 
@@ -498,7 +561,9 @@ export const registerCodeTools = (
   server: McpServer,
   env: CodeToolsEnv,
   toToolResult: CodeToolResultConverter,
+  hooks: ToolHooksContext,
 ): void => {
+  const { client, writer } = hooks;
   server.registerTool(
     "editor_setup",
     {
@@ -516,7 +581,17 @@ export const registerCodeTools = (
         openWorldHint: false,
       },
     },
-    async () => toToolResult(await runSafely(() => editorSetup(env))),
+    async () =>
+      toToolResult(
+        await runSafely(() =>
+          withToolHooks({
+            name: "editor_setup",
+            client,
+            writer,
+            handler: () => editorSetup(env),
+          }),
+        ),
+      ),
   );
 
   server.registerTool(
@@ -537,7 +612,16 @@ export const registerCodeTools = (
       },
     },
     async ({ path, content }) =>
-      toToolResult(await runSafely(() => codeWrite(env, path, content))),
+      toToolResult(
+        await runSafely(() =>
+          withToolHooks({
+            name: "code_write",
+            client,
+            writer,
+            handler: () => codeWrite(env, path, content),
+          }),
+        ),
+      ),
   );
 
   server.registerTool(
@@ -556,7 +640,16 @@ export const registerCodeTools = (
       },
     },
     async ({ path }) =>
-      toToolResult(await runSafely(() => codeOpen(env, path))),
+      toToolResult(
+        await runSafely(() =>
+          withToolHooks({
+            name: "code_open",
+            client,
+            writer,
+            handler: () => codeOpen(env, path),
+          }),
+        ),
+      ),
   );
 
   server.registerTool(
@@ -577,6 +670,16 @@ export const registerCodeTools = (
       },
     },
     async ({ command, timeoutMs }) =>
-      toToolResult(await runSafely(() => codeRun(env, command, timeoutMs))),
+      toToolResult(
+        await runSafely(() =>
+          withToolHooks({
+            name: "code_run",
+            client,
+            writer,
+            before: () => checkSandboxCpu(getOpenLabsConfig(env)),
+            handler: () => codeRun(env, command, timeoutMs),
+          }),
+        ),
+      ),
   );
 };
